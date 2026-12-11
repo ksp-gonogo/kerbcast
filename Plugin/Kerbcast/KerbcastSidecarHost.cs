@@ -97,6 +97,7 @@ namespace Kerbcast
 
         private void Init(KerbcastSettings settings, string ringDir)
         {
+            KerbcastLog.BindMainThread();
             _settings = settings;
             _ringDir = ringDir;
             _heartbeatPath = Path.Combine(ringDir, HeartbeatFileName);
@@ -143,6 +144,7 @@ namespace Kerbcast
 
         private void Update()
         {
+            KerbcastLog.Drain();
             float dt = Time.unscaledDeltaTime;
 
             _heartbeatCooldown -= dt;
@@ -229,6 +231,7 @@ namespace Kerbcast
             if (_lifecycle == null || _lifecycle.Quitting) return;
             var action = _lifecycle.OnGameQuit();
             if (action == SidecarAction.Kill) StopSidecar();
+            KerbcastLog.Drain();
             try
             {
                 if (_heartbeatPath != null && File.Exists(_heartbeatPath))
@@ -342,11 +345,11 @@ namespace Kerbcast
                 _sidecar = new Process { StartInfo = psi, EnableRaisingEvents = true };
                 _sidecar.OutputDataReceived += (sender, e) =>
                 {
-                    if (!string.IsNullOrEmpty(e.Data)) Debug.Log($"[Kerbcast.sidecar] {e.Data}");
+                    if (!string.IsNullOrEmpty(e.Data)) KerbcastLog.Info($"[Kerbcast.sidecar] {e.Data}");
                 };
                 _sidecar.ErrorDataReceived += (sender, e) =>
                 {
-                    if (!string.IsNullOrEmpty(e.Data)) Debug.Log($"[Kerbcast.sidecar] {e.Data}");
+                    if (!string.IsNullOrEmpty(e.Data)) KerbcastLog.Info($"[Kerbcast.sidecar] {e.Data}");
                 };
                 _sidecar.Exited += (sender, e) =>
                 {
@@ -358,7 +361,7 @@ namespace Kerbcast
                     catch (Exception) { code = -1; }
                     if (_expectedExit)
                     {
-                        Debug.Log($"[Kerbcast] sidecar stopped (game exit, code {code})");
+                        KerbcastLog.Info($"[Kerbcast] sidecar stopped (game exit, code {code})");
                         return;
                     }
                     _lastExitCode = code;
