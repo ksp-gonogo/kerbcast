@@ -4,7 +4,7 @@
     "name": "KerbcastKos",
     "abstract": "kerboscript (kOS) control of kerbcast cameras: enumerate cameras, set FOV, and pan or target-track steerable mounts from a vessel's own CPU.",
     "author": "Jon Pepler",
-    "version": "1.13.0",
+    "version": "1.13.1",
     "ksp_version_min": "1.12.0",
     "ksp_version_max": "1.12.99",
     "license": "GPL-3.0-only",
@@ -14,7 +14,7 @@
     "depends": [
         {
             "name": "Kerbcast",
-            "version": "1.13.0"
+            "version": "1.13.1"
         },
         {
             "name": "kOS"
@@ -27,12 +27,12 @@
         }
     ],
     "download": [
-        "https://github.com/ksp-gonogo/kerbcast/releases/download/v1.13.0/KerbcastKos-v1.13.0.zip"
+        "https://github.com/ksp-gonogo/kerbcast/releases/download/v1.13.1/KerbcastKos-v1.13.1.zip"
     ],
-    "download_size": 24342,
+    "download_size": 24338,
     "download_hash": {
-        "sha1": "2580FAD2D937B37FC27AB0002AD34C9E71C7F8BD",
-        "sha256": "7D08E70B02EBB9E7D0A3E5F5A204E82E7075B1E790B80A5E6707A0710C90F533"
+        "sha1": "2BC12E5790E300482EE87C3F237801C59863862C",
+        "sha256": "B566383A9E845AA4D601919C4A0024F79A15414B8CE668F62A2E0CB88EEE84D5"
     },
     "download_content_type": "application/zip"
 }
