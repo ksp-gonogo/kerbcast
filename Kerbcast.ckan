@@ -4,7 +4,7 @@
     "name": "kerbcast",
     "abstract": "Streams KSP Hullcam VDS camera feeds to a browser over WebRTC (hardware H.264).",
     "author": "Jon Pepler",
-    "version": "1.13.1",
+    "version": "1.13.2",
     "ksp_version_min": "1.12.0",
     "ksp_version_max": "1.12.99",
     "license": [
@@ -30,12 +30,12 @@
         }
     ],
     "download": [
-        "https://github.com/ksp-gonogo/kerbcast/releases/download/v1.13.1/kerbcast-v1.13.1.zip"
+        "https://github.com/ksp-gonogo/kerbcast/releases/download/v1.13.2/kerbcast-v1.13.2.zip"
     ],
-    "download_size": 69132057,
+    "download_size": 69132468,
     "download_hash": {
-        "sha1": "887EBE7AA4FE20667E0D95A59855D3C2F1E7D3C1",
-        "sha256": "B046CEA583D2A46C7731C2E8E362C9E2C9E72455E6D68959BAFEC94D2671B020"
+        "sha1": "42FC50FE88084DF3B0105A7BA689D15EAB214AFD",
+        "sha256": "DB29C3BF0ADCA63C8748A8F688DEA0989704154092540B2483C7F267810E7019"
     },
     "download_content_type": "application/zip"
 }
