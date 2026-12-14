@@ -9,9 +9,8 @@
    completed readbacks, oldest first, straight into the ring.
 
    Deck-critical details preserved verbatim from KerbcastCamera: the
-   readback RT is depth=0 (clean GL_TEXTURE_2D handle on Mesa), the flip
-   gate is SystemInfo.graphicsUVStartsAtTop, and the drain takes the
-   zero-copy TryGetRawPtr path before the GetData fallback. */
+   readback RT is depth=0 (clean GL_TEXTURE_2D handle on Mesa), and the
+   drain takes the zero-copy TryGetRawPtr path before the GetData fallback. */
 
 using System;
 using System.Diagnostics;
@@ -197,10 +196,7 @@ namespace Kerbcast
             long blitStart = _telemetry ? Stopwatch.GetTimestamp() : 0;
             blit(_captureRt, _readbackRt);
 
-            // Vertical-flip correction, in CaptureOrientation so the headless
-            // orientation proof compiles the same source. Behaviour unchanged:
-            // bottom-left-origin APIs (OpenGL, the Deck) read back inverted and
-            // get one mirroring blit; top-left-origin APIs are a no-op here.
+            // In CaptureOrientation so the headless orientation proof compiles the same source.
             CaptureOrientation.ApplyReadbackFlip(_readbackRt);
             if (_telemetry)
                 _phaseTimings.Record(RenderPhase.Blit,

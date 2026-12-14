@@ -175,14 +175,12 @@ namespace Kerbcast
                 PitchPivotLocalY = 0.3f,
             },
             // No per-part CameraRollDeg entries: the upside-down feed on the
-            // Deck was a global AsyncGPUReadback vertical inversion on
-            // bottom-left-origin (OpenGL) graphics APIs, not a per-part model
-            // quirk. It is corrected once for every camera in the capture
-            // pipeline (see the graphicsUVStartsAtTop V-flip in
-            // KerbcastCamera). The old per-part 180 roll entries (navcam,
-            // nightvision, docking ports, mumech.hullcam, launchcam) only
-            // masked that flip for the specific parts they were tuned against,
-            // and left every other camera inverted.
+            // Deck was the readback's bottom-row-first order, not a per-part
+            // model quirk. It is corrected once for every camera in the capture
+            // pipeline (see CaptureOrientation). The old per-part 180 roll
+            // entries (navcam, nightvision, docking ports, mumech.hullcam,
+            // launchcam) only masked that flip for the specific parts they were
+            // tuned against, and left every other camera inverted.
         };
 
         public static PanCapability ForPart(string partName)

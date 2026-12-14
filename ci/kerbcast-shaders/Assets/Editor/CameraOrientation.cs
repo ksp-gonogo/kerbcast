@@ -22,9 +22,7 @@
 // indistinguishable white.
 //
 // Branches proven:
-//   plain        Unity's default blit. Reference AND the premise test: on d3d11
-//                it is asserted upright, pinning the untested 71d883f "D3D11
-//                reads upright, needs no flip" assumption.
+//   plain        Unity's default blit. The reference for the other branches.
 //   nightvision  kerbcast's KerbcastNightVision shader via a custom-material
 //                blit. vert_img does no UV-origin handling, so this inverts on
 //                top-left-origin APIs (d3d11/metal): the GitHub #5 bug. Red on
@@ -35,6 +33,12 @@
 //                d3d11 path (never covered before, since the determinism
 //                harness's MovieTime bundle is glcore-only). Red on d3d11 only
 //                if the probe defaults wrong.
+//
+//   *-delivered  each branch above plus CaptureOrientation's readback flip, read
+//                back with the readback the plugin uses. The sidecar takes the
+//                first row as the TOP of the picture, so these are judged that
+//                way round; the branches above only prove the blit, with
+//                ReadPixels rows running bottom-up.
 //
 // Needs a real graphics device: run under xvfb, never with -nographics.
 
@@ -66,12 +70,14 @@ namespace KerbcastCI
             try
             {
                 CheckBranch("plain", (s, d) => Graphics.Blit(s, d), src, failures);
+                CheckBranch("plain-delivered", (s, d) => Graphics.Blit(s, d), src, failures, delivered: true);
 
                 Material nv = LoadNightVisionMaterial();
                 nv.SetFloat("_Gain", 4f); // explicit: the marker levels assume x4
                 try
                 {
                     CheckBranch("nightvision", (s, d) => Graphics.Blit(s, d, nv), src, failures);
+                    CheckBranch("nightvision-delivered", (s, d) => Graphics.Blit(s, d, nv), src, failures, delivered: true);
                 }
                 finally
                 {
@@ -79,24 +85,7 @@ namespace KerbcastCI
                 }
 
                 CheckFilterBranch("filter-probe", src, failures);
-
-                /* NO shipped-chain branch here, deliberately. Appending
-                   CaptureOrientation's correction and reading the result back
-                   would measure a pipeline that does not exist: production
-                   reads back through the OpenGL shim, which returns the frame
-                   inverted on bottom-left-origin APIs — that inversion is the
-                   whole reason the correction exists — while this project only
-                   has Unity's native AsyncGPUReadback, which does not invert.
-                   Shim + correction is upright; native + correction is flipped,
-                   so the branch failed with vflip against a pipeline measured
-                   correct on real hardware. The shim cannot be added here (it is
-                   also why CaptureCore itself cannot be symlinked in).
-
-                   The shipped chain IS covered, on the device where it runs:
-                   live_tests/orientation-check.py drives a marker through the
-                   real filter, blit, correction and ring write, and classifies
-                   the delivered frame. This harness proves the blit branches;
-                   that one proves the whole path. */
+                CheckFilterBranch("filter-probe-delivered", src, failures, delivered: true);
             }
             finally
             {
@@ -123,7 +112,7 @@ namespace KerbcastCI
            failure so the CI log names the error class. */
         private static void CheckBranch(
             string name, Action<RenderTexture, RenderTexture> pass,
-            RenderTexture src, List<string> failures, bool captureTail = false)
+            RenderTexture src, List<string> failures, bool delivered = false)
         {
             var dst = new RenderTexture(_w, _h, 0, RenderTextureFormat.ARGB32)
             {
@@ -133,13 +122,10 @@ namespace KerbcastCI
             try
             {
                 pass(src, dst);
-                /* The SHIPPED chain does not stop at the blit: CaptureCore
-                   applies one more orientation correction before the readback,
-                   gated the opposite way to HullcamFilterBlit's. Proving the
-                   blit branch alone leaves that final flip untested, which is
-                   how a mirrored feed ships with this test green. */
-                if (captureTail) Kerbcast.CaptureOrientation.ApplyReadbackFlip(dst);
-                string layout = ClassifyCorners(captureTail ? ReadBackAsync(dst) : ReadBack(dst));
+                if (delivered) Kerbcast.CaptureOrientation.ApplyReadbackFlip(dst);
+                string layout = delivered
+                    ? ClassifyCorners(ReadBackAsShipped(dst), topRowFirst: true)
+                    : ClassifyCorners(ReadBack(dst), topRowFirst: false);
                 if (layout == "identity")
                     Debug.Log($"[Kerbcast-CI]   ok   {name}: corners upright (identity)");
                 else
@@ -165,7 +151,7 @@ namespace KerbcastCI
            mirrors HullcamBlitDeterminism. The private material Run builds keeps
            the shader default _Gain (4), matching the marker levels. */
         private static void CheckFilterBranch(string name, RenderTexture src, List<string> failures,
-            bool captureTail = false)
+            bool delivered = false)
         {
             var dst = new RenderTexture(_w, _h, 0, RenderTextureFormat.ARGB32)
             {
@@ -182,9 +168,10 @@ namespace KerbcastCI
                    blits through whatever the static currently holds. */
                 FakeCameraFilterStatics.SharedMaterial = shared;
                 rig.Run((s, d) => Graphics.Blit(s, d, FakeCameraFilterStatics.SharedMaterial), src, dst);
-                // Shipped chain: CaptureCore's correction follows the filter pass.
-                if (captureTail) Kerbcast.CaptureOrientation.ApplyReadbackFlip(dst);
-                string layout = ClassifyCorners(captureTail ? ReadBackAsync(dst) : ReadBack(dst));
+                if (delivered) Kerbcast.CaptureOrientation.ApplyReadbackFlip(dst);
+                string layout = delivered
+                    ? ClassifyCorners(ReadBackAsShipped(dst), topRowFirst: true)
+                    : ClassifyCorners(ReadBack(dst), topRowFirst: false);
                 if (layout == "identity")
                     Debug.Log($"[Kerbcast-CI]   ok   {name}: probe kept corners upright (identity)");
                 else
@@ -289,22 +276,22 @@ namespace KerbcastCI
             return tex;
         }
 
-        /* Readback the way the SHIPPED path does. This is not a detail: the
-           capture chain's final correction exists solely to undo the vertical
-           inversion AsyncGPUReadback returns on bottom-left-origin APIs, and
-           ReadPixels does not have that inversion. Proving the correction with
-           a ReadPixels readback therefore measures a chain that does not exist
-           — it would fail a correct pipeline and pass a broken one. Any branch
-           asserting the shipped chain must come through here. */
-        private static byte[] ReadBackAsync(RenderTexture rt)
+        /* The plugin's readback: Unity's AsyncGPUReadback where the device has it
+           (D3D11, Metal). Linux OpenGL does not, and the plugin's native library
+           reads the texture there; that library is not in this project, so
+           ReadPixels stands in, whose rows run bottom-up like OpenGL's own. An
+           error throws, so a failed readback never passes as a measured one. */
+        private static byte[] ReadBackAsShipped(RenderTexture rt)
         {
-            var req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt, 0, TextureFormat.RGBA32);
-            req.WaitForCompletion();
-            if (req.hasError)
+            if (!SystemInfo.supportsAsyncGPUReadback)
             {
-                Debug.LogWarning("[Kerbcast-CI] AsyncGPUReadback failed; falling back to ReadPixels");
+                Debug.Log("[Kerbcast-CI]     readback: ReadPixels (no AsyncGPUReadback on this device)");
                 return ReadBack(rt);
             }
+            Debug.Log("[Kerbcast-CI]     readback: AsyncGPUReadback");
+            var req = UnityEngine.Rendering.AsyncGPUReadback.Request(rt, 0);
+            req.WaitForCompletion();
+            if (req.hasError) throw new Exception("AsyncGPUReadback failed");
             return req.GetData<byte>().ToArray();
         }
 
@@ -325,15 +312,18 @@ namespace KerbcastCI
            NightVision output g==phosphor value, both monotonic in the source
            level), rank the four, and match the rank tuple to a known transform.
            Rank-based so it survives the shader's brightness scaling; only the
-           ORDER matters. Rows are bottom-up: y=_h-1 is the visual top. */
-        private static string ClassifyCorners(byte[] rgba)
+           ORDER matters. topRowFirst says which end of the buffer holds the
+           visual top: true for the sidecar's layout, false for Texture2D's. */
+        private static string ClassifyCorners(byte[] rgba, bool topRowFirst)
         {
             int inset = 4;
             int Green(int cx, int cy) => rgba[(cy * _w + cx) * 4 + 1];
-            int tl = Green(inset, _h - 1 - inset);
-            int tr = Green(_w - 1 - inset, _h - 1 - inset);
-            int bl = Green(inset, inset);
-            int br = Green(_w - 1 - inset, inset);
+            int topY = topRowFirst ? inset : _h - 1 - inset;
+            int bottomY = _h - 1 - topY;
+            int tl = Green(inset, topY);
+            int tr = Green(_w - 1 - inset, topY);
+            int bl = Green(inset, bottomY);
+            int br = Green(_w - 1 - inset, bottomY);
 
             /* Always log the corner values so identity is never ambiguous with a
                blank render. A near-uniform frame (marker never rendered, e.g. a
