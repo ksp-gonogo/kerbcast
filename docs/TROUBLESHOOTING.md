@@ -163,8 +163,6 @@ fill in over a few updates; a 1.12 page shows it whole.
 1. Turn on verbose logging: uncomment `DebugCameraLogging = true` in
    `GameData/Kerbcast/PluginData/settings.cfg`.
 2. Reproduce the problem, then quit KSP so the log file is flushed.
-3. Open an issue at <https://github.com/ksp-gonogo/kerbcast/issues> with:
-   - At least the `[Kerbcast]`/`[Kerbcast.sidecar]` slice of KSP.log
-   - your OS + KSP version
-   - which vessel/camera part was affected, and what you were doing right
-     before it happened (vessel switch, revert, scene change, etc)
+3. Fill in the [bug form](https://github.com/ksp-gonogo/kerbcast/issues/new?template=bug.yml).
+   It asks for your Kerbcast version, operating system, the cameras affected
+   and `KSP.log`. A screenshot helps too.

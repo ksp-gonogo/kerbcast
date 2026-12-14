@@ -1,0 +1,44 @@
+name: Something isn't working
+description: A camera feed, the page or the game isn't doing what it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Troubleshooting](https://github.com/ksp-gonogo/kerbcast/blob/main/docs/TROUBLESHOOTING.md) covers the common problems. If yours isn't there, fill in what you can below. Only the version and operating system are required.
+  - type: input
+    id: version
+    attributes:
+      label: Kerbcast version
+      description: Shown at the top of the Kerbcast page, next to "connected". If the page won't load, use the version you downloaded.
+      placeholder: 1.13.1
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system KSP runs on
+      options:
+        - Windows
+        - Linux
+        - Steam Deck
+        - macOS
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What's going wrong?
+      description: What you see, and what you were doing just before (launching, switching vessel, reverting). A screenshot helps a lot, you can paste it here.
+  - type: input
+    id: cameras
+    attributes:
+      label: Which cameras?
+      description: All of them, or the names of the ones affected. If some cameras are fine, say which.
+  - type: textarea
+    id: log
+    attributes:
+      label: KSP.log
+      description: |
+        Quit KSP first so the log is complete, then drag `KSP.log` from your KSP folder into this box. If it's too big, zip it.
+        The log can include folder paths with your computer's user name in them.

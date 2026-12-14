@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/ksp-gonogo/kerbcast/blob/main/docs/TROUBLESHOOTING.md
+    about: Fixes for the common problems
