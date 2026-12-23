@@ -205,6 +205,9 @@ namespace Kerbcast
         private readonly List<int> _systemLayers = new List<int>();
         private readonly List<Vector3> _systemDirs = new List<Vector3>();
         private int _loggedMainRoot = -2;
+        private const float SystemsLogS = 10;
+        private float _systemsLogAt;
+        private int _systemsUnlogged;
         private Transform _sunHeld;
         private Quaternion _sunHeldLocal;
 
@@ -490,13 +493,24 @@ namespace Kerbcast
             return BodyLight.ReachRadius(b.Radius, pqs != null ? pqs.radiusMax : 0, b.atmosphere, b.atmosphereDepth);
         }
 
-        /* One line whenever this camera's systems change light, for checking a capture against what lit it. */
+        /*
+         * A line when this camera's systems change light, for checking a
+         * capture against what lit it. Bodies come and go from the view many
+         * times a second on a craft that spins, so there is one line per
+         * SystemsLogS at most, with how many changes went unlogged before it.
+         */
         private void LogSystems(List<CelestialBody> bodies, int mainRoot)
         {
             bool changed = mainRoot != _loggedMainRoot;
             for (int i = 0; i < bodies.Count && !changed; i++) changed = _assigned[i] != _systemLayer[i];
             if (!changed) return;
             _loggedMainRoot = mainRoot;
+            if (Time.realtimeSinceStartup < _systemsLogAt)
+            {
+                _systemsUnlogged++;
+                return;
+            }
+            _systemsLogAt = Time.realtimeSinceStartup + SystemsLogS;
             var line = new System.Text.StringBuilder();
             line.Append($"{Tag} view={(View != null ? View.name : "none")} event=body-light main={(mainRoot >= 0 ? bodies[mainRoot].bodyName : "none")}@{SystemLights.ScaledLayer}(Scaledspace SunLight)");
             for (int i = 0; i < bodies.Count; i++)
@@ -504,6 +518,8 @@ namespace Kerbcast
                 if (_assigned[i] >= 0) line.Append($" group={bodies[i].bodyName}@{_assigned[i]}(Kerbcast system light {_assigned[i]})");
                 else if (_best[i] > 0 && i != mainRoot) line.Append($" shared={bodies[i].bodyName}");
             }
+            if (_systemsUnlogged > 0) line.Append($" unlogged={_systemsUnlogged}");
+            _systemsUnlogged = 0;
             Debug.Log(line.ToString());
         }
 
