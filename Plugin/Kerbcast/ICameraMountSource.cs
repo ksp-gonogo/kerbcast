@@ -32,6 +32,8 @@ namespace Kerbcast
         float Yaw { get; }
         float Pitch { get; }
         void Steer(float yaw, float pitch);
+        /* Stands the joints at rest, to measure from, until the next Steer. Yaw and Pitch keep what was last steered, by an earlier camera on the part too. */
+        void ToRest();
 
         // Rate config for core's per-frame target integration + slew toward it.
         float SlewDegPerSec { get; }

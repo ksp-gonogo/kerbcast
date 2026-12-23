@@ -5,11 +5,21 @@ namespace Kerbcast
     /* Hullcam pan capability. Limits come from the part's PartCapabilities
        entry; Steer maps a target yaw/pitch in the standard (visual) frame onto
        the part's yaw/pitch joints, absorbing this camera's YawInvert and joint
-       mapping so core never sees the flip. Joint resolution + rest poses are
-       captured once, at the mesh's rest pose, when the mount source is built. */
+       mapping so core never sees the flip. A joint's rest pose is read when
+       the first camera is built on it, and remembered for the cameras after. */
     public sealed class HullcamPanCapability : IPanCapability
     {
+        private struct JointPose
+        {
+            public Quaternion Rotation;
+            public Vector3 Position;
+        }
+
+        private static readonly JointRests<Transform, JointPose> s_rests = new JointRests<Transform, JointPose>(t => t != null);
+
         private readonly PanCapability _caps;
+        /* The joint whose record holds how far the head is turned; null for a camera with no joint. */
+        private readonly JointRests<Transform, JointPose>.Joint _turned;
 
         /* Mesh joints driven by pan slew. Null when the caps table leaves the
            transform name empty (no animated joint in the mesh). */
@@ -35,13 +45,20 @@ namespace Kerbcast
             _pitchRestRot = pitchRestRot;
             _yawBaseTransform = yawBaseTransform;
             _yawBaseRestRot = yawBaseRestRot;
+            var joint = yawTransform != null ? yawTransform : pitchTransform;
+            if (joint == null) return;
+            _turned = Known(joint);
+            Yaw = _turned.Yaw;
+            Pitch = _turned.Pitch;
         }
+
+        private static JointRests<Transform, JointPose>.Joint Known(Transform joint) =>
+            s_rests.Of(joint, new JointPose { Rotation = joint.localRotation, Position = joint.localPosition });
 
         /* Null when the part is not steerable (no yaw/pitch travel), matching
            the old SupportsPan test exactly. Otherwise resolves the mesh joints
-           off `mount` at rest pose and captures their rest transforms — the same
-           reads SetCameras used to make inline (surface-map sites 616/842/853),
-           and at the same instant (mount construction, before any pan). */
+           off `mount` and takes their rest poses, which an earlier camera on the
+           part may have turned them from. */
         internal static HullcamPanCapability TryCreate(ICameraMountSource mount, PanCapability caps)
         {
             if (!caps.SupportsPan) return null;
@@ -54,8 +71,9 @@ namespace Kerbcast
                 yaw = mount.FindModelTransform(caps.YawTransformName);
                 if (yaw != null)
                 {
-                    yawRest = yaw.localRotation;
-                    yawRestPos = yaw.localPosition;
+                    var rest = Known(yaw).Pose;
+                    yawRest = rest.Rotation;
+                    yawRestPos = rest.Position;
                     Debug.Log($"[Kerbcast] pan '{mount.PartName}' yaw transform '{caps.YawTransformName}' found, restRot={yawRest} restPos={yawRestPos}");
                 }
                 else
@@ -68,7 +86,7 @@ namespace Kerbcast
             {
                 pitch = mount.FindModelTransform(caps.PitchTransformName);
                 if (pitch != null)
-                    pitchRest = pitch.localRotation;
+                    pitchRest = Known(pitch).Pose.Rotation;
                 else
                     Debug.LogWarning($"[Kerbcast] pan '{mount.PartName}' pitch transform '{caps.PitchTransformName}' not found");
             }
@@ -80,7 +98,7 @@ namespace Kerbcast
                 yawBase = mount.FindModelTransform(caps.YawBaseTransformName);
                 if (yawBase != null)
                 {
-                    yawBaseRest = yawBase.localRotation;
+                    yawBaseRest = Known(yawBase).Pose.Rotation;
                     Debug.Log($"[Kerbcast] pan '{mount.PartName}' yaw-base transform '{caps.YawBaseTransformName}' found");
                 }
                 else
@@ -110,6 +128,17 @@ namespace Kerbcast
         public Transform YawJoint => _yawTransform;
         public Quaternion YawJointRestRot => _yawRestRot;
 
+        public void ToRest()
+        {
+            if (_yawTransform != null)
+            {
+                _yawTransform.localRotation = _yawRestRot;
+                _yawTransform.localPosition = _yawRestLocalPos;
+            }
+            if (_pitchTransform != null) _pitchTransform.localRotation = _pitchRestRot;
+            if (_yawBaseTransform != null) _yawBaseTransform.localRotation = _yawBaseRestRot;
+        }
+
         /* Apply a target yaw/pitch (standard visual frame: +yaw = pan right,
            +pitch = up) to the mesh joints. Relocated verbatim from
            KerbcastCamera's per-frame pan drive: a compound single-joint head
@@ -120,6 +149,11 @@ namespace Kerbcast
         {
             Yaw = yaw;
             Pitch = pitch;
+            if (_turned != null)
+            {
+                _turned.Yaw = yaw;
+                _turned.Pitch = pitch;
+            }
 
             // When yaw and pitch share a single joint (e.g. launchcam's
             // hc_launchcam), applying them separately would fight — the second

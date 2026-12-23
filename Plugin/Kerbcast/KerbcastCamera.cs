@@ -520,6 +520,12 @@ namespace Kerbcast
             // Pan is delivered through the mount as the IPanCapability contract;
             // core steers purely through the interface, never a concrete type.
             _pan = mount.Pan;
+            /* A head the camera before this one left turned stays where it is. */
+            if (_pan != null)
+            {
+                _panYawCurrent = _panYawTarget = _pan.Yaw;
+                _panPitchCurrent = _panPitchTarget = _pan.Pitch;
+            }
             FlightId = flightId;
             MaxWidth = maxWidth;
             MaxHeight = maxHeight;
@@ -581,7 +587,10 @@ namespace Kerbcast
             _capture = new CaptureCore(_ring, _phaseTimings, LogRateLimited, () => _consecutiveErrors = 0, LiveLightTimeNow, Counters);
 
             _capture.BuildTargets(renderWidth, renderHeight);
-            SetCameras();
+            /* The lens is fixed to its joint as the part was modelled, at rest. */
+            _pan?.ToRest();
+            try { SetCameras(); }
+            finally { _pan?.Steer(_pan.Yaw, _pan.Pitch); }
             ApplyLayers();
             BuildHullcamFilter();
         }
