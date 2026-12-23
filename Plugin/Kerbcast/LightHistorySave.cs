@@ -54,7 +54,7 @@ namespace Kerbcast
         {
             dropped = 0;
             double latest = Math.Max(_latestUt, nowUt);
-            floorUt = SystemDiameterM > 0 ? Math.Max(FloorUt, nowUt - HorizonS) : FloorUt;
+            floorUt = HorizonKnown ? Math.Max(FloorUt, nowUt - HorizonS) : FloorUt;
             if (double.IsNaN(floorUt) || double.IsPositiveInfinity(floorUt)) floorUt = FloorUt;
             var partBytes = new Dictionary<PartRecord[], long>();
             long size = SizeAt(floorUt, partBytes);

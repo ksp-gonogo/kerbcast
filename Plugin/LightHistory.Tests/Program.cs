@@ -1107,6 +1107,13 @@ PartRecord[] Parts(uint first, int count)
     noBodies.SystemDiameterM = 0;
     noBodies.Save(200, 1 << 20, out double noBodiesFloor);
     Check(noBodiesFloor == noBodies.FloorUt, $"a save before the bodies are known keeps the ring's floor ({noBodiesFloor})");
+    var noBodiesLoaded = new LightHistory();
+    noBodiesLoaded.Load(Built().Save(200, 1 << 20, out _), 200, out _);
+    noBodiesLoaded.SetLightSpeed(299792458.0);
+    double loadedFloor = noBodiesLoaded.FloorUt;
+    noBodiesLoaded.Trim(200);
+    Check(noBodiesLoaded.FloorUt == loadedFloor && noBodiesLoaded.TryStateAt(1, 100, out _),
+        $"a trim before the bodies are known keeps a loaded save's history ({noBodiesLoaded.FloorUt})");
 
     var slow = new LightHistory();
     slow.SetLightSpeed(5e5);

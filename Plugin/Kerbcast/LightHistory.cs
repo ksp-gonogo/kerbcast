@@ -939,14 +939,19 @@ namespace Kerbcast
             return sum;
         }
 
-        /* Drop what no lens can need: everything before now minus the horizon,
-           and more, oldest first, while the ring is over its memory cap. */
+        /*
+         * Drop what no lens can need: everything before now minus the horizon,
+         * and more, oldest first, while the ring is over its memory cap. Only
+         * the cap applies before the bodies are known, when the horizon is not.
+         */
         public void Trim(double nowUt)
         {
             Arrive(nowUt);
-            TrimTo(Math.Max(FloorUt, nowUt - HorizonS));
+            if (HorizonKnown) TrimTo(Math.Max(FloorUt, nowUt - HorizonS));
             if (_bytes > MemoryCapBytes) TrimToCap();
         }
+
+        private bool HorizonKnown => SystemDiameterM > 0;
 
         private void CheckCap()
         {
