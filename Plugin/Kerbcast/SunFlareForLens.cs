@@ -12,15 +12,17 @@ namespace Kerbcast
      * unrelated to where the Sun is drawn and the glare that hides the disc in
      * the game's own view never reaches the feed. This puts the flare the same
      * short way out from the lens along the lens's own Sun direction for the
-     * length of one scaled render, switches it on for that render, and puts it
-     * back. Unity then draws stock's flare asset at stock's brightness.
+     * length of one scaled render and puts it back. Unity then draws stock's
+     * flare asset at stock's brightness. It is never switched on or off here:
+     * Unity fades a flare in afresh each time it is switched on, so a toggle
+     * around one render dims the glare in the game's own view.
      *
      * Stock switches the flare off only for a body that hides the Sun from the
      * map camera, which says nothing about a lens on the ground, and relies on
      * the flare's occlusion ray against the planet's scaled collider to hide
      * it at night. The ray starts a hair above that collider and could just as
      * well start inside it, so the lens's own planet is checked here: a Sun
-     * below its horizon leaves the flare off for the render.
+     * below its horizon makes the flare dark for the render.
      *
      * The Sun's corona billboards get the same turn. Stock faces them to its
      * own scaled camera in FixedUpdate, and far bodies sit close in scaled
@@ -37,7 +39,7 @@ namespace Kerbcast
         private static Transform s_moved;
         private static Vector3 s_was;
         private static LensFlare s_flare;
-        private static bool s_enabledWas;
+        private static float s_brightnessWas;
         private static int s_logged;
         private static bool s_failedLogged;
         private static readonly List<SunCoronas> s_scratch = new List<SunCoronas>();
@@ -80,13 +82,14 @@ namespace Kerbcast
             s_moved = t;
             s_was = was;
             s_flare = flare;
-            s_enabledWas = flare.enabled;
+            s_brightnessWas = flare.brightness;
             t.position = lens + dir * dist;
-            flare.enabled = !hidden;
+            /* Dark, never switched off: Unity fades a flare in afresh each time it is switched on, in the game's own view too. */
+            if (hidden) flare.brightness = 0f;
             if (s_logged < LogLimit)
             {
                 s_logged++;
-                Debug.Log($"[Kerbcast] event=sun-glare placed flare='{flare.name}' enabledWas={s_enabledWas} brightness={flare.brightness:G4} hiddenByPlanet={hidden} dist={dist:G4} offAxisDeg={Vector3.Angle(forward, dir):F1}");
+                Debug.Log($"[Kerbcast] event=sun-glare placed flare='{flare.name}' enabled={flare.enabled} brightness={s_brightnessWas:G4} hiddenByPlanet={hidden} dist={dist:G4} offAxisDeg={Vector3.Angle(forward, dir):F1}");
             }
         }
 
@@ -146,7 +149,7 @@ namespace Kerbcast
             try
             {
                 s_moved.position = s_was;
-                if (s_flare != null) s_flare.enabled = s_enabledWas;
+                if (s_flare != null) s_flare.brightness = s_brightnessWas;
             }
             finally
             {
