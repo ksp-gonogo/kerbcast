@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Kerbcast
@@ -66,6 +67,27 @@ namespace Kerbcast
             foreach (char c in stem)
                 if (c < '0' || c > '9') return false;
             return uint.TryParse(stem, out _);
+        }
+
+        /* Runs `dispose` on each of `items`, so one that throws cannot keep the
+           rest, or whatever is torn down after them, from going. `failed` is
+           told of each that threw. Returns how many did. */
+        public static int DisposeEach<T>(IEnumerable<T> items, Action<T> dispose, Action<T, Exception> failed)
+        {
+            int threw = 0;
+            foreach (var item in items)
+            {
+                try
+                {
+                    dispose(item);
+                }
+                catch (Exception ex)
+                {
+                    threw++;
+                    failed(item, ex);
+                }
+            }
+            return threw;
         }
 
         /* Delete per-camera files left by an earlier flight scene (a crash, or

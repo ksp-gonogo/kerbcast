@@ -2227,7 +2227,8 @@ namespace Kerbcast
             GameEvents.onGameSceneLoadRequested.Remove(OnGameSceneLoadRequested);
             GameEvents.onGameStatePostLoad.Remove(OnGameStatePostLoad);
             GameEvents.onVesselPersistentIdChanged.Remove(OnVesselPersistentIdChanged);
-            foreach (var cam in _cameras) cam.Dispose();
+            CameraTeardown.DisposeEach(_cameras, cam => cam.Dispose(),
+                (cam, ex) => Debug.LogWarning($"[Kerbcast] camera {cam.FlightId} teardown threw on scene exit: {ex}"));
             _cameras.Clear();
             /* Deliberately NOT stopping the sidecar: KerbcastSidecarHost owns
                the process for the whole KSP session. The ring-file deletions

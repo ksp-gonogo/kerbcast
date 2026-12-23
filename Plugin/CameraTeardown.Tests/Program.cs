@@ -34,6 +34,19 @@ Check(!CameraTeardown.IsPerCameraFile("-1.ring"), "negative stem is not per-came
 Check(!CameraTeardown.IsPerCameraFile(".ring"), "empty stem is not per-camera");
 Check(!CameraTeardown.IsPerCameraFile("12.info.json.tmp"), "temp suffix is not per-camera");
 
+/* One camera whose teardown throws on a scene exit does not leave the others, or what is torn down after them, standing. */
+{
+    var gone = new System.Collections.Generic.List<int>();
+    var told = new System.Collections.Generic.List<int>();
+    int threw = CameraTeardown.DisposeEach(new[] { 1, 2, 3, 4 }, i =>
+    {
+        if (i == 2) throw new InvalidOperationException("broken camera");
+        gone.Add(i);
+    }, (i, ex) => told.Add(i));
+    Check(gone.SequenceEqual(new[] { 1, 3, 4 }), "every other camera is still disposed");
+    Check(threw == 1 && told.SequenceEqual(new[] { 2 }), "and the one that threw is reported, not rethrown");
+}
+
 var dir = Path.Combine(Path.GetTempPath(), "kerbcast-sweep-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(dir);
 try
