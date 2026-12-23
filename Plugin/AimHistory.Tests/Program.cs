@@ -38,21 +38,22 @@ const uint Cam = 7;
     for (int i = 0; i <= 100; i++) h.Observe(Cam, first, 100 + i * 0.1, 30, 10, 45);
     h.End(Cam, first);
     Check(h.TryAimAt(Cam, 105, out var a) && a.Yaw == 30 && a.Pitch == 10 && a.Fov == 45, "the aim outlives the camera");
-    Check(h.TryAimAt(Cam, 110, out a) && a.Yaw == 30 && !h.TryAimAt(Cam, 110.01, out _), "after it is gone there is no aim, not its last one");
+    Check(h.TryAimAt(Cam, 150, out a) && a.Yaw == 30 && a.Fov == 45, "after it is gone nobody can turn it, so it holds its last aim");
     for (int i = 0; i <= 100; i++) h.Observe(Cam, second, 200 + i * 0.1, 0, 0, 60);
     Check(h.TryAimAt(Cam, 105, out a) && a.Yaw == 30, "built again, its earlier aim is still there");
-    Check(!h.TryAimAt(Cam, 150, out _) && !h.TryAimAt(Cam, 199.99, out _), "between the two there is no aim, and none made up between them");
+    Check(h.TryAimAt(Cam, 150, out a) && a.Yaw == 30 && a.Pitch == 10 && a.Fov == 45 && h.TryAimAt(Cam, 199.99, out a) && a.Yaw == 30 && a.Fov == 45,
+        "between the two the last aim before the gap holds, not the new camera's");
     Check(h.TryAimAt(Cam, 200, out a) && a.Yaw == 0 && a.Fov == 60 && h.CameraCount == 1, "the new camera's aim starts with it, under the same id");
     /* The replacement is built before the old one is disposed. */
     h.Observe(Cam, third, 211, 12, 0, 60);
     h.End(Cam, second);
     h.Observe(Cam, third, 212, 12, 0, 60);
     Check(h.TryAimAt(Cam, 211.5, out a) && a.Yaw == 12 && h.TryAimAt(Cam, 213, out _), "an old camera disposed late does not end its replacement's record");
-    h.Trim(150);
-    Check(!h.TryAimAt(Cam, 105, out _) && h.TryAimAt(Cam, 205, out _), "a stretch older than the horizon goes");
+    h.Trim(205);
+    Check(!h.TryAimAt(Cam, 105, out _) && !h.TryAimAt(Cam, 199.99, out _) && h.TryAimAt(Cam, 205, out a) && a.Yaw == 0, "a stretch older than the horizon goes");
     h.End(Cam, third);
     h.Trim(1000);
-    Check(h.CameraCount == 0, "a camera gone for longer than the horizon leaves nothing");
+    Check(h.CameraCount == 1 && h.CornerCount == 1 && h.TryAimAt(Cam, 1500, out a) && a.Yaw == 12, "a camera gone for longer than the horizon keeps its last aim in one corner");
 }
 
 /* ---- held for longer than the horizon ---- */

@@ -1047,8 +1047,8 @@ PartRecord[] Parts(uint first, int count)
     Check(dst.LoadNote == null && SameState(src, dst, 1, 10, 0, StateChannel.Look, 180, 195) && SameState(src, dst, 1, 10, 2, StateChannel.Look, 180, 195)
         && SameState(src, dst, 1, 10, 1, StateChannel.EnginePower, 180, 195) && SameState(src, dst, 1, 10, 1, StateChannel.EngineState, 180, 195)
         && SameState(src, dst, 3, 12, 0, StateChannel.Look, 180, 195), "how the parts looked and which engines ran come back");
-    Check(SameAim(src, dst, 71, 175, 195) && SameAim(src, dst, 72, 175, 195) && dst.Aims.TryAimAt(72, 184, out _) && !dst.Aims.TryAimAt(72, 187, out _),
-        "where the cameras pointed comes back, with the stretch no camera was there still empty");
+    Check(SameAim(src, dst, 71, 175, 195) && SameAim(src, dst, 72, 175, 195) && dst.Aims.TryAimAt(72, 187, out var held) && held.Yaw == 5 && held.Fov == 20,
+        "where the cameras pointed comes back, with the stretch no camera was there holding its last aim");
 
     /* Damage past the tracks, and a section from some later version. */
     int sections = bytes.AsSpan().LastIndexOf("STAT"u8);
@@ -2021,6 +2021,25 @@ PartRecord[] Parts(uint first, int count)
     again.Sample(2, State(99 + again.HorizonS, Kerbin, r, v), true, true);
     again.Trim(99 + again.HorizonS);
     Check(again.Aims.TryAimAt(77, 100, out _) && again.TryStateAt(1, 100, out _), "both last to the end of the horizon");
+}
+
+/* ---- A camera away over a save and a load ---- */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    var cam = new object();
+    h.Sample(1, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(1, 0, Parts(1, 1), 0, 0, 0);
+    for (int i = 0; i <= 100; i++) h.Aims.Observe(78, cam, i * 0.1, 25, -4, 30);
+    h.Aims.End(78, cam);
+    var again = NewRing();
+    bool loaded = again.Load(h.Save(20, 1 << 20, out _), 20, out _) && again.LoadNote == null;
+    var rebuilt = new object();
+    again.Aims.Observe(78, rebuilt, 30, 0, 0, 60);
+    again.Aims.Observe(78, rebuilt, 31, 40, 0, 60);
+    Check(loaded && again.Aims.TryAimAt(78, 25, out var gap) && gap.Yaw == 25 && gap.Pitch == -4 && gap.Fov == 30,
+        "the aim held while its camera was away lasts through a save and a load");
+    Check(again.Aims.TryAimAt(78, 30, out var back) && back.Yaw == 0 && back.Fov == 60, "and the camera built after the load starts the new aim");
 }
 
 /* ---- A parachute's look, and the way its canopy faces ---- */

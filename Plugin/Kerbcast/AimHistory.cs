@@ -13,7 +13,9 @@ namespace Kerbcast
      * Where each camera was aimed over the history's horizon, by camera id and
      * apart from the camera itself: a camera that is torn down and built again
      * under the same id adds to the same record. While no camera records under
-     * an id there is no aim, and a read says so.
+     * an id, nobody can turn that camera, so its last aim holds until the
+     * next camera under the id records. A camera never recorded has no aim,
+     * nor has one after its part has gone, and a read says so.
      *
      * At most MaxCameras cameras of MaxCorners corners of 20 bytes, 5 MB if
      * every one were full; a camera at rest takes two corners. A camera that moves too
@@ -66,19 +68,22 @@ namespace Kerbcast
             }
             if (!ReferenceEquals(r.Writer, writer))
             {
-                r.Line.Close();
+                /* The aim held since the last camera went stands until this one's first, which may differ: a reloaded craft's pan starts again at rest. */
                 r.Writer = writer;
+                r.Line.Jump(ut, yaw, pitch, fov);
             }
-            Tolerances(r, fov, out float pan, out float zoom);
-            r.Line.Push(ut, yaw, pitch, fov, pan, pan, zoom);
+            else
+            {
+                Tolerances(r, fov, out float pan, out float zoom);
+                r.Line.Push(ut, yaw, pitch, fov, pan, pan, zoom);
+            }
             if (r.Line.Count >= MaxCorners) Thin(r);
         }
 
-        /* `writer` stops showing `camera`. One that has already been replaced ends nothing. */
+        /* `writer` stops showing `camera`, whose aim holds until another camera records under its id. One that has already been replaced ends nothing. */
         public void End(uint camera, object writer)
         {
             if (!_cameras.TryGetValue(camera, out var r) || !ReferenceEquals(r.Writer, writer)) return;
-            r.Line.Close();
             r.Writer = null;
         }
 

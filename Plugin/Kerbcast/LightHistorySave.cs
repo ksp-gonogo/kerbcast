@@ -399,7 +399,6 @@ namespace Kerbcast
                         throw new InvalidDataException($"camera {id} aim {i}");
                     line.Restore(ut, yaw, pitch, fov);
                 }
-                line.Close();
             }
         }
 
