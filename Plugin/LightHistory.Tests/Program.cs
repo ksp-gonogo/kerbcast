@@ -906,6 +906,21 @@ PartRecord[] Parts(uint first, int count)
         $"a save loads back whole ({dst.TrackCount} tracks, {dst.EntryTotal} entries, {bytes.Length} bytes)");
     Check(Same(src, dst, 1, 0, 200) && Same(src, dst, 2, 0, 200) && Same(src, dst, 3, 0, 200),
         "every craft reads the same states and parts at every instant, through the burn");
+    /* A piece that broke off with no finite place in its first frame, as the game gave one in a crash. */
+    var crash = NewRing();
+    crash.Record(1, State(10, Kerbin, new DVec3(123456.789, 0, 0), new DVec3(0, 2000, 0)), HistoryReason.Start);
+    crash.Record(2, State(10, Kerbin, new DVec3(-123456.789, 0, 0), new DVec3(0, -2000, 0)), HistoryReason.Start);
+    crash.Record(3, State(11, Kerbin, new DVec3(double.NaN, double.NaN, double.NaN), new DVec3(double.NaN, 0, 0)), HistoryReason.Split);
+    Check(crash.UnusableEntries == 1 && !crash.TryStateAt(3, 11, out _) && crash.TryStateAt(1, 10.5, out _), "a state with no finite place is not recorded, and nothing else is lost");
+    var crashBytes = crash.Save(12, 1 << 20, out _);
+    var marked = BitConverter.GetBytes(-123456.789);
+    int at = crashBytes.AsSpan().IndexOf(marked);
+    BitConverter.GetBytes(double.NaN).CopyTo(crashBytes, at);
+    var reread = NewRing();
+    Check(at > 0 && reread.Load(crashBytes, 12, out string crashError) && crashError == null && reread.UnusableEntries == 1
+        && reread.TryStateAt(1, 10.5, out _) && !reread.TryStateAt(2, 10.5, out _),
+        "a saved entry with no finite place, as 1.13.2 could write, is left out and the rest of the history loads");
+
     var ghost = dst.TrackFor(3, 150);
     var live = dst.TrackFor(3, 180);
     Check(ghost != null && ghost.IsGhost && ghost.EndKind == IdentityKind.Destroyed && ghost.ParentPid == 1 && live != null && !live.IsGhost,

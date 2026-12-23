@@ -270,6 +270,7 @@ namespace Kerbcast
         public bool Load(byte[] data, double loadUt, out string error)
         {
             error = null;
+            UnusableEntries = 0;
             ClearHistory();
             if (data != null && data.Length > 0)
             {
@@ -369,6 +370,12 @@ namespace Kerbcast
             for (int i = 0; i < entries; i++)
             {
                 var e = ReadEntry(r);
+                /* Versions up to 1.13.2 could save a number that was not finite; such an entry is left out, not the whole history. */
+                if (!Usable(e))
+                {
+                    UnusableEntries++;
+                    continue;
+                }
                 if (!Valid(e)) throw new InvalidDataException($"track {key} entry {i}");
                 if (t.HasEntries && !(e.Ut >= t.Last.Ut)) throw new InvalidDataException($"track {key} entries out of order");
                 Append(t, e);
@@ -424,12 +431,14 @@ namespace Kerbcast
             }
         }
 
+        private static bool Usable(in HistoryEntry e) =>
+            Finite(e.Ut) && Finite(e.Rx) && Finite(e.Ry) && Finite(e.Rz) && Finite(e.Vx) && Finite(e.Vy) && Finite(e.Vz)
+            && Finite(e.Qx) && Finite(e.Qy) && Finite(e.Qz) && Finite(e.Qw) && Finite(e.Wx) && Finite(e.Wy) && Finite(e.Wz);
+
         private bool Valid(in HistoryEntry e)
         {
             int bodies = _bodies.Length > 0 ? _bodies.Length : MaxBodyIndex;
-            return Finite(e.Ut) && Finite(e.Rx) && Finite(e.Ry) && Finite(e.Rz) && Finite(e.Vx) && Finite(e.Vy) && Finite(e.Vz)
-                && Finite(e.Qx) && Finite(e.Qy) && Finite(e.Qz) && Finite(e.Qw) && Finite(e.Wx) && Finite(e.Wy) && Finite(e.Wz)
-                && e.Body >= 0 && e.Body < bodies
+            return e.Body >= 0 && e.Body < bodies
                 && Enum.IsDefined(typeof(HistoryKind), e.Kind) && Enum.IsDefined(typeof(HistoryReason), e.Reason);
         }
 

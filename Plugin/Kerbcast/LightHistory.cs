@@ -737,8 +737,16 @@ namespace Kerbcast
             _bytes += EventBytes;
         }
 
+        /* Entries left out because a number in them was not finite, as the game can give a piece in the frame it breaks off. */
+        public long UnusableEntries { get; private set; }
+
         private void Append(HistoryTrack t, HistoryEntry e)
         {
+            if (!Usable(e))
+            {
+                UnusableEntries++;
+                return;
+            }
             HistoryEntry prev = default;
             bool hasPrev = t.HasEntries;
             if (hasPrev) prev = t.Last;

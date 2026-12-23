@@ -625,6 +625,8 @@ namespace Kerbcast
                 if (error != null) Debug.LogWarning($"{Tag} the save's history could not be read ({error}): starting empty at UT {loadUt:F1}");
                 else if (bytes == null) Debug.Log($"{Tag} the save has no history: craft show from their past instants after UT {loadUt:F1}");
                 else Debug.Log($"{Tag} loaded {History.TrackCount} tracks, {bytes.Length / 1024} KB, as of UT {loadUt:F1} in {ms:F1} ms");
+                if (error == null && History.UnusableEntries > 0)
+                    Debug.LogWarning($"{Tag} left out {History.UnusableEntries} saved state(s) with numbers that were not finite; the rest of the history loaded");
             }
             catch (Exception ex)
             {
