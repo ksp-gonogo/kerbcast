@@ -22,6 +22,17 @@ namespace Kerbcast
             _ringSlots = ringSlots;
         }
 
+        /* Asked before a live part's camera is built under an id already in use, with the id and the part's craft: true when
+           the camera there was kept from a part that had gone, and has now been disposed to make way. */
+        internal Func<uint, Vessel, bool> ReplaceKept { get; set; }
+
+        private bool Replaces(uint flightId, Part part)
+        {
+            if (ReplaceKept == null || part.State == global::PartStates.DEAD) return false;
+            var craft = part.vessel;
+            return craft != null && craft.state != Vessel.State.DEAD && ReplaceKept(flightId, craft);
+        }
+
         public IEnumerable<ICamera> Enumerate(Vessel vessel, IReadOnlyCollection<uint> existingFlightIds)
         {
             var result = new List<ICamera>();
@@ -42,7 +53,7 @@ namespace Kerbcast
                         moduleIdx++;
                         continue;
                     }
-                    if (existingFlightIds.Contains(flightId))
+                    if (existingFlightIds.Contains(flightId) && !Replaces(flightId, part))
                     {
                         moduleIdx++;
                         continue;

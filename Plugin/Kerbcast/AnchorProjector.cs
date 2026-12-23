@@ -71,33 +71,45 @@ namespace Kerbcast
         /* The frame's metadata: its field of view, the boundary distance, a
            command camera's state, and where every anchor on this camera
            landed in a `width` by `height` frame. */
-        public FrameMeta Build(KerbcastCamera cam, int width, int height)
+        public FrameMeta Build(KerbcastCamera cam, int width, int height, FrameShown? shown = null)
         {
             var near = cam.NearLayer;
             var meta = new FrameMeta { FovDeg = near != null ? near.fieldOfView : cam.Fov };
             _results.Clear();
             Project(cam, near, width, height, meta.FovDeg);
-            return Encode(cam, meta);
+            return Encode(cam, meta, shown, LiveLightTime.BoundaryM);
         }
 
         /* A blanked frame's metadata: no anchors, since it shows nothing, but the state that says why. */
         public FrameMeta BuildBlank(KerbcastCamera cam)
         {
             _results.Clear();
-            return Encode(cam, new FrameMeta { FovDeg = cam.Fov });
+            return Encode(cam, new FrameMeta { FovDeg = cam.Fov }, null, LiveLightTime.BoundaryM);
         }
 
-        private FrameMeta Encode(KerbcastCamera cam, FrameMeta meta)
+        /*
+         * The metadata of a frame that shows a recorded instant `ut`, or is
+         * black in place of one. Anchors are placed by where things are now,
+         * so it carries none, and no boundary, since nothing in it is drawn
+         * as it is now.
+         */
+        public FrameMeta BuildShown(KerbcastCamera cam, float fovDeg, double ut, double liveLightTimeS, FrameShown shown)
+        {
+            _results.Clear();
+            return Encode(cam, new FrameMeta { FovDeg = fovDeg, ShownUt = ut, OwnLiveLightTimeS = liveLightTimeS }, shown, double.NaN);
+        }
+
+        private FrameMeta Encode(KerbcastCamera cam, FrameMeta meta, FrameShown? shown, double boundaryM)
         {
             CommandFrameState? command = cam.Rig is CommandCameraRig rig ? rig.FrameState : (CommandFrameState?)null;
             if (KerbcastSettings.EnableTelemetry)
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                meta.Length = FrameMetaJson.Encode(LiveLightTime.BoundaryM, command, _results, _sb, ref _buffer, MetaSlotBytes);
+                meta.Length = FrameMetaJson.Encode(boundaryM, command, _results, _sb, ref _buffer, MetaSlotBytes, shown);
                 Telemetry.MetaEncode.Record(Telemetry.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0));
                 Telemetry.MetaBytes.Record(meta.Length);
             }
-            else meta.Length = FrameMetaJson.Encode(LiveLightTime.BoundaryM, command, _results, _sb, ref _buffer, MetaSlotBytes);
+            else meta.Length = FrameMetaJson.Encode(boundaryM, command, _results, _sb, ref _buffer, MetaSlotBytes, shown);
             meta.Json = meta.Length > 0 ? _buffer : null;
             return meta;
         }

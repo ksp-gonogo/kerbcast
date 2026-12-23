@@ -460,6 +460,34 @@ namespace Kerbcast
         }
 
         /*
+         * Craft `pid` at the first instant its record holds, seen from lens
+         * body `lensBody` at t: for a craft that came off another whose last
+         * light has arrived before its own first light. A craft that breaks
+         * up ends at the instant its pieces come off, and each piece's record
+         * starts a tick later, so without this nothing of it is drawn in
+         * between. Unseen when the record holds no state.
+         */
+        public static PastSight FirstInstant<TB>(LightHistory ring, uint pid, double t, int lensBody, ref TB tree) where TB : IBodyTree
+        {
+            var sight = new PastSight { Status = PastStatus.Unseen, Ut = double.NaN, Frame = -1 };
+            var track = ring.TrackFor(pid, t);
+            if (track == null || !track.HasEntries) return sight;
+            double first = track.StartUt;
+            if (!ring.TryStateAt(track, first, out var state)) return sight;
+            int frame = CommonAncestor(ref tree, lensBody, state.Body);
+            if (frame < 0) return sight;
+            var path = new RingPath<TB> { Ring = ring, Track = track, Tree = tree, Frame = frame, Spin = ring.SpinOf(lensBody), T = t };
+            if (!path.TryAt(first, out var at)) return sight;
+            sight.Status = PastStatus.Found;
+            sight.Ut = first;
+            sight.State = path.Last;
+            sight.Track = track;
+            sight.Frame = frame;
+            sight.About = at;
+            return sight;
+        }
+
+        /*
          * Whether a craft the history does not show is drawn on the conic it
          * is on now instead: only where the history is too young to hold its
          * light (`history` Unseen) and only while it coasts on rails, so a

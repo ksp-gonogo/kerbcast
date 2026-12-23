@@ -171,6 +171,12 @@ impl Outbox {
             } else {
                 None
             },
+            from_record: capture.shown.from_record.then_some(true),
+            undrawn_reason: capture.shown.undrawn_reason.as_deref().map(str::to_owned),
+            restart_counter: (capture.shown.restart_counter != 0)
+                .then_some(capture.shown.restart_counter),
+            pan_yaw: capture.shown.pan_yaw,
+            pan_pitch: capture.shown.pan_pitch,
         });
     }
 
@@ -581,6 +587,9 @@ mod tests {
         CameraState {
             flight_id,
             kind: CameraKind::Part,
+            part_flight_id: None,
+            part_end_ut: None,
+            part_destroyed: None,
             part_name: "hc.navcam".into(),
             part_title: "Hullcam VDS Navigation Camera".into(),
             camera_name: format!("Navcam {flight_id}"),

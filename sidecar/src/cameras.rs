@@ -269,6 +269,12 @@ struct PerCameraStatus {
         skip_serializing_if = "Option::is_none"
     )]
     command_targets: Option<CommandTargetsStatus>,
+    /// When a kept part camera's part ended and whether it was seen
+    /// destroyed. Absent while the part exists and in older plugin writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part_end_ut: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part_destroyed: Option<bool>,
 }
 
 /// The per-write part of a command camera's `CommandCentreInfo`. The plugin
@@ -657,6 +663,14 @@ pub struct CameraInfo {
     pub track_mode: TrackMode,
     pub max_width: u32,
     pub max_height: u32,
+    /// The game's own id of the part a part camera sits on, not `flight_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_flight_id: Option<u32>,
+    /// See the protocol `CameraState` for the meaning of these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_end_ut: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_destroyed: Option<bool>,
     pub part_name: String,
     pub part_title: String,
     pub camera_name: String,
@@ -717,6 +731,8 @@ struct InfoManifest {
     /// Absent / unknown values treated as `Active` per the protocol spec.
     #[serde(default)]
     lifecycle: CameraLifecycle,
+    #[serde(default)]
+    part_flight_id: Option<u32>,
     #[serde(default)]
     part_name: String,
     #[serde(default)]
@@ -816,6 +832,8 @@ pub struct CameraState {
     /// Station identity for a command camera. Static for the
     /// camera's life (the station does not move).
     pub command_centre: Option<CommandCentreInfo>,
+    /// The game's own id of the part a part camera sits on, not `flight_id`.
+    pub part_flight_id: Option<u32>,
     pub part_name: String,
     pub part_title: String,
     pub camera_name: String,
@@ -2438,6 +2456,7 @@ impl CameraRegistry {
                                 manifest.crew_location.as_deref(),
                             )),
                             frame_site: std::sync::Mutex::new(None),
+                            part_flight_id: manifest.part_flight_id,
                             part_name: manifest.part_name,
                             part_title: manifest.part_title,
                             camera_name: manifest.camera_name,
@@ -2559,10 +2578,11 @@ impl CameraRegistry {
         let cams = self.snapshot().await;
         let primary_fps = self.primary_capture_fps().await;
         #[allow(clippy::type_complexity)]
-        let (centres, live_fovs, live_limits): (
+        let (centres, live_fovs, live_limits, part_ends): (
             HashMap<u32, CommandTargetsStatus>,
             HashMap<u32, f32>,
             HashMap<u32, (Option<f32>, Option<f32>)>,
+            HashMap<u32, (Option<f64>, Option<bool>)>,
         ) = self
             .last_status
             .lock()
@@ -2580,7 +2600,12 @@ impl CameraRegistry {
                     .iter()
                     .map(|c| (c.flight_id, (c.fov_min, c.fov_max)))
                     .collect();
-                (centres, fovs, limits)
+                let ends = st
+                    .cameras
+                    .iter()
+                    .map(|c| (c.flight_id, (c.part_end_ut, c.part_destroyed)))
+                    .collect();
+                (centres, fovs, limits, ends)
             })
             .unwrap_or_default();
         let mut out = Vec::with_capacity(cams.len());
@@ -2589,6 +2614,8 @@ impl CameraRegistry {
             let stats = s.stats(&ctrl, primary_fps).await;
             let (lmin, lmax) = live_limits.get(&s.flight_id).copied().unwrap_or_default();
             let (fov_min, fov_max) = live_fov_limits(lmin, lmax, s);
+            let (part_end_ut, part_destroyed) =
+                part_ends.get(&s.flight_id).copied().unwrap_or_default();
             out.push(CameraInfo {
                 flight_id: s.flight_id,
                 lifecycle: if s.destroyed.load(Ordering::Acquire) {
@@ -2603,6 +2630,9 @@ impl CameraRegistry {
                 track_mode: s.track_mode(),
                 max_width: s.max_width,
                 max_height: s.max_height,
+                part_flight_id: s.part_flight_id,
+                part_end_ut,
+                part_destroyed,
                 part_name: s.part_name.clone(),
                 part_title: s.part_title.clone(),
                 camera_name: s.camera_name.clone(),
@@ -2785,6 +2815,8 @@ impl CameraRegistry {
                         || (p.pan_pitch - cam_status.pan_pitch).abs() > 0.01
                         || command_track_changed(&p.command_track, &cam_status.command_track)
                         || command_targets_changed(&p.command_targets, &cam_status.command_targets)
+                        || p.part_end_ut != cam_status.part_end_ut
+                        || p.part_destroyed != cam_status.part_destroyed
                 }
             };
             if !changed {
@@ -2832,6 +2864,9 @@ impl CameraRegistry {
                 capture_state: cam.capture_state_with(background_capturing),
                 crew_location: cam.crew_location(),
                 track_mode: cam.track_mode(),
+                part_flight_id: cam.part_flight_id,
+                part_end_ut: cam_status.part_end_ut,
+                part_destroyed: cam_status.part_destroyed,
                 part_name: cam.part_name.clone(),
                 part_title: cam.part_title.clone(),
                 camera_name: cam.camera_name.clone(),
@@ -3877,6 +3912,9 @@ impl CameraRegistry {
             command_centre: cam.command_centre.clone(),
             crew_location: cam.crew_location(),
             track_mode: cam.track_mode(),
+            part_flight_id: cam.part_flight_id,
+            part_end_ut: None,
+            part_destroyed: None,
             part_name: cam.part_name.clone(),
             part_title: cam.part_title.clone(),
             camera_name: cam.camera_name.clone(),
@@ -3999,6 +4037,9 @@ impl CameraRegistry {
             capture_state: cam.capture_state_with(background_capturing),
             crew_location: cam.crew_location(),
             track_mode: cam.track_mode(),
+            part_flight_id: cam.part_flight_id,
+            part_end_ut: per.as_ref().and_then(|p| p.part_end_ut),
+            part_destroyed: per.as_ref().and_then(|p| p.part_destroyed),
             part_name: cam.part_name.clone(),
             part_title: cam.part_title.clone(),
             camera_name: cam.camera_name.clone(),
@@ -4069,6 +4110,7 @@ async fn read_manifest(shm_dir: &std::path::Path, flight_id: u32) -> InfoManifes
     let empty = InfoManifest {
         flight_id,
         lifecycle: CameraLifecycle::Active,
+        part_flight_id: None,
         part_name: String::new(),
         part_title: String::new(),
         camera_name: String::new(),
@@ -4890,7 +4932,7 @@ mod tests {
         let flight_id: u32 = 9_001;
 
         let content = format!(
-            r#"{{"lifecycle":"destroyed","flight_id":{flight_id},"part_name":"testPart","part_title":"Test Camera","camera_name":"Cam 1","vessel_name":"Kerbal X","supports_zoom":false,"fov":60.0,"fov_min":10.0,"fov_max":90.0,"supports_pan":false,"pan_yaw_min":0.0,"pan_yaw_max":0.0,"pan_pitch_min":0.0,"pan_pitch_max":0.0}}"#,
+            r#"{{"lifecycle":"destroyed","flight_id":{flight_id},"part_flight_id":4000000001,"part_name":"testPart","part_title":"Test Camera","camera_name":"Cam 1","vessel_name":"Kerbal X","supports_zoom":false,"fov":60.0,"fov_min":10.0,"fov_max":90.0,"supports_pan":false,"pan_yaw_min":0.0,"pan_yaw_max":0.0,"pan_pitch_min":0.0,"pan_pitch_max":0.0}}"#,
         );
         tokio::fs::write(shm.join(format!("{flight_id}.info.json")), content)
             .await
@@ -4902,6 +4944,7 @@ mod tests {
             CameraLifecycle::Destroyed,
             "read_manifest should return Destroyed when info.json has lifecycle=destroyed"
         );
+        assert_eq!(manifest.part_flight_id, Some(4_000_000_001));
     }
 
     /// Missing info.json (normal teardown — plugin deletes it entirely)
@@ -7468,6 +7511,55 @@ mod tests {
                 .map(|c| (c.flight_id, c.lifecycle))
                 .collect()
         }
+    }
+
+    /* A kept camera's part ends in the status file alone: the listed camera
+    is updated where it stands, with no new attach and no tombstone. */
+    #[tokio::test]
+    async fn a_part_ending_updates_the_listed_camera_in_place() {
+        let rig = TombstoneRig::new();
+        rig.spawn(7);
+        rig.tick().await;
+        let status = |end: &str| {
+            let json = format!(
+                r#"{{"kspFps":60,"shedLevel":0,"cameras":[{{"flightId":7,{end}"renderWidth":64,"renderHeight":64,"operatorWidth":64,"operatorHeight":64,"fov":60}}]}}"#
+            );
+            std::fs::write(rig.dir.path().join("global.status.json"), json).unwrap();
+        };
+        let ends = |s: &ProtocolCameraState| (s.part_end_ut, s.part_destroyed);
+
+        status("");
+        let live = rig.registry.poll_status().await.changed_cameras;
+        assert_eq!(ends(&live[0]), (None, None));
+        let json = serde_json::to_string(&live[0]).unwrap();
+        assert!(!json.contains("partEndUt") && !json.contains("partDestroyed"));
+
+        for (end, destroyed) in [(1234.5, true), (2000.25, false)] {
+            status(&format!(
+                r#""partEndUt":{end},"partDestroyed":{destroyed},"#
+            ));
+            let outcome = rig.tick().await;
+            assert!(outcome.attached.is_empty() && outcome.removed.is_empty());
+            assert!(outcome.newly_destroyed.is_empty());
+            let sent = rig.registry.poll_status().await.changed_cameras;
+            assert_eq!(sent.len(), 1, "viewers are told once");
+            assert_eq!(ends(&sent[0]), (Some(end), Some(destroyed)));
+            assert_eq!(sent[0].lifecycle, CameraLifecycle::Active);
+            assert_eq!(sent[0].attach, live[0].attach);
+            assert!(rig.registry.poll_status().await.changed_cameras.is_empty());
+            /* A viewer arriving later is told as well, by either route. */
+            let state = rig.registry.protocol_state(7).await.unwrap();
+            assert_eq!(ends(&state), (Some(end), Some(destroyed)));
+            let listed = &rig.registry.list().await[0];
+            assert_eq!(
+                (listed.part_end_ut, listed.part_destroyed),
+                (Some(end), Some(destroyed))
+            );
+        }
+
+        status("");
+        let back = rig.registry.poll_status().await.changed_cameras;
+        assert_eq!(ends(&back[0]), (None, None), "a live part clears both");
     }
 
     #[tokio::test]

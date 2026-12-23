@@ -98,6 +98,7 @@ namespace Kerbcast
         public bool Hides(Vessel v)
         {
             if (v == null || !LightTime.LightSpeed.HasValue) return false;
+            if (_pass.ShowsPast) return v.loaded;
             Decide();
             return _hiddenIds.Contains(v.persistentId);
         }
@@ -242,6 +243,8 @@ namespace Kerbcast
             _hiddenPids.Clear();
             _sceneDraws.Clear();
             _loose.Clear();
+            /* A recorded instant is drawn apart from the scene, so there is nothing to hide; what is remembered between present frames stays. */
+            if (_pass.ShowsPast) return;
             double? c = LightTime.LightSpeed;
             if (!c.HasValue)
             {

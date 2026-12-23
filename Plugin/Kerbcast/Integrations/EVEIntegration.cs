@@ -34,6 +34,7 @@ namespace Kerbcast
         public string Name => "EVE";
         public bool ForcesNoMsaa => false;
         public bool NeedsPerFrame => false;
+        public bool FinishedImageOnly => false;
 
         // Local components live on the near camera; the depth texture is needed on
         // near, far, and scaled (clouds render on all three). Galaxy is untouched.

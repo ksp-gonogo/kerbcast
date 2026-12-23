@@ -145,33 +145,84 @@ namespace Kerbcast
         }
     }
 
-    /* A frame's ring metadata: the boundary distance, the command camera's state and the anchor results. */
+    /* Which instant a part camera's frame shows and how the camera was aimed in it. */
+    internal struct FrameShown
+    {
+        /* Drawn from the history rather than from the scene as it stood. */
+        public bool FromRecord;
+        /* Why the frame is black, None when it is not. */
+        public Api.UndrawnReason Undrawn;
+        /* The camera's restart counter (ShownTimes): 0 until its picture first goes back in time. */
+        public uint Restarts;
+        /* The pan the frame was drawn with, degrees; NaN for a camera that does not pan and for a black frame. */
+        public double PanYaw, PanPitch;
+
+        public static FrameShown Plain => new FrameShown { Undrawn = Api.UndrawnReason.None, PanYaw = double.NaN, PanPitch = double.NaN };
+
+        /* Every key Append can write, for the sidecar's and the SDK's tests to agree on. */
+        public static readonly string[] Keys = { "fromRecord", "undrawnReason", "restartCounter", "panYaw", "panPitch" };
+
+        /* The fields that say something, as `"key":value` parts joined by commas; what is left out reads as its default. */
+        internal void Append(StringBuilder sb, ref bool first)
+        {
+            if (FromRecord) Part(sb, "fromRecord", ref first).Append("true");
+            if (Undrawn != Api.UndrawnReason.None) Part(sb, "undrawnReason", ref first).Append('"').Append(ReasonText(Undrawn)).Append('"');
+            if (Restarts != 0) Part(sb, "restartCounter", ref first).Append(Restarts.ToString(CultureInfo.InvariantCulture));
+            if (!double.IsNaN(PanYaw)) Part(sb, "panYaw", ref first).Append(AnchorJson.Num(PanYaw));
+            if (!double.IsNaN(PanPitch)) Part(sb, "panPitch", ref first).Append(AnchorJson.Num(PanPitch));
+        }
+
+        private static StringBuilder Part(StringBuilder sb, string key, ref bool first)
+        {
+            if (!first) sb.Append(',');
+            first = false;
+            return sb.Append('"').Append(key).Append("\":");
+        }
+
+        public static string ReasonText(Api.UndrawnReason reason)
+        {
+            switch (reason)
+            {
+                case Api.UndrawnReason.None: return "none";
+                case Api.UndrawnReason.NoRecord: return "noRecord";
+                case Api.UndrawnReason.NearTerrain: return "nearTerrain";
+                case Api.UndrawnReason.InAtmosphere: return "inAtmosphere";
+                case Api.UndrawnReason.PartAbsent: return "partAbsent";
+                case Api.UndrawnReason.NoLightSpeed: return "noLightSpeed";
+                case Api.UndrawnReason.Withheld: return "withheld";
+                default: return "unknown";
+            }
+        }
+    }
+
+    /* A frame's ring metadata: the boundary distance, the command camera's state, a part camera's shown instant and the anchor results. */
     internal static class FrameMetaJson
     {
         /*
          * One JSON object in UTF-8 into `buffer` (grown as needed), each part
          * present only when there is one: `boundaryM` when finite, `command`
-         * when given, `anchors` when there are results. Anchor results that
+         * when given, `shown`'s fields when they say something, `anchors`
+         * when there are results. Anchor results that
          * would take it past `maxBytes` are left out whole, so it always
          * parses. Returns the byte count, 0 for nothing to send or when even
          * the parts without anchors do not fit.
          */
         public static int Encode(double boundaryM, CommandFrameState? command, List<AnchorResult> anchors,
-            StringBuilder sb, ref byte[] buffer, int maxBytes)
+            StringBuilder sb, ref byte[] buffer, int maxBytes, FrameShown? shown = null)
         {
-            int n = EncodeOnce(boundaryM, command, anchors, sb, ref buffer, maxBytes);
+            int n = EncodeOnce(boundaryM, command, shown, anchors, sb, ref buffer, maxBytes);
             /* Multi-byte text can take the whole past the limit; the command state and boundary go without anchors then. */
             if (n == 0 && anchors != null && anchors.Count > 0)
-                n = EncodeOnce(boundaryM, command, null, sb, ref buffer, maxBytes);
+                n = EncodeOnce(boundaryM, command, shown, null, sb, ref buffer, maxBytes);
             return n;
         }
 
-        private static int EncodeOnce(double boundaryM, CommandFrameState? command, List<AnchorResult> anchors,
+        private static int EncodeOnce(double boundaryM, CommandFrameState? command, FrameShown? shown, List<AnchorResult> anchors,
             StringBuilder sb, ref byte[] buffer, int maxBytes)
         {
             bool boundary = !double.IsNaN(boundaryM) && !double.IsInfinity(boundaryM);
             int anchorCount = anchors != null ? anchors.Count : 0;
-            if (!boundary && !command.HasValue && anchorCount == 0) return 0;
+            if (!boundary && !command.HasValue && !shown.HasValue && anchorCount == 0) return 0;
             sb.Length = 0;
             sb.Append('{');
             bool first = true;
@@ -186,6 +237,7 @@ namespace Kerbcast
                 command.Value.AppendJson(sb);
                 first = false;
             }
+            shown?.Append(sb, ref first);
             if (anchorCount > 0)
             {
                 int open = sb.Length;

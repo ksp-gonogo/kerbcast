@@ -109,6 +109,10 @@ namespace Kerbcast
         public static readonly RateMeter RingEntries = new RateMeter();
         public static readonly CostMeter FrameCopy = new CostMeter();
         public static readonly CostMeter ReadbackIssue = new CostMeter();
+        public static readonly CostMeter PastScaledBegin = new CostMeter();
+        public static readonly CostMeter PastScaledEnd = new CostMeter();
+        public static readonly CostMeter PastLayersBegin = new CostMeter();
+        public static readonly CostMeter PastLayersEnd = new CostMeter();
         public static readonly RateMeter GalaxySkips = new RateMeter();
         private static long s_galaxySkips;
 

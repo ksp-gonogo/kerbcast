@@ -32,6 +32,15 @@ namespace Kerbcast.Api
         LineOfSight = 11,
         /** <summary><see cref="ICommand.VantageResolution"/> and <see cref="LineOfSightResult.ResolutionRad"/>. Added in API 1.5.</summary> */
         VantageResolution = 12,
+        /**
+         * <summary>
+         * <see cref="ICommand.SetShownTime"/>, <see cref="ICommand.DrawableAt"/>, <see cref="ICommand.KeepHistory"/>,
+         * <see cref="LockOptions.WithholdUnordered"/>, <see cref="CameraView.HasViewers"/>,
+         * <see cref="CameraView.PartEndUt"/>, <see cref="CameraView.PartDestroyed"/> and <see cref="ICameras.KeptCameras"/>.
+         * Without it PartDestroyed is always false, which says nothing about the part. Added in API 1.6.
+         * </summary>
+         */
+        ShownTime = 13,
     }
 
     public enum CameraKind
@@ -132,6 +141,13 @@ namespace Kerbcast.Api
         None = 0,
         /** <summary>Until the holder publishes a world model, every craft reads as unknown.</summary> */
         WorldModelRequired = 1,
+        /**
+         * <summary>
+         * A part camera nobody has given a time through <see cref="ICommand.SetShownTime"/> sends black for as long as
+         * this holder has the lock. Kerbal cameras and command feeds are not affected. Added in API 1.6.
+         * </summary>
+         */
+        WithholdUnordered = 2,
     }
 
     public enum LockResult
@@ -140,7 +156,7 @@ namespace Kerbcast.Api
         Unknown = 0,
         /** <summary>The caller now holds the lock.</summary> */
         Taken = 1,
-        /** <summary>The caller already held it; the call counted as a heartbeat.</summary> */
+        /** <summary>The caller already held it; the call counted as a heartbeat, and its options and silence text replaced the lock's.</summary> */
         Renewed = 2,
         /** <summary>Another owner holds it.</summary> */
         HeldByOther = 3,
@@ -202,6 +218,58 @@ namespace Kerbcast.Api
         BadNumber = 4,
         /** <summary>Kerbcast is not running in this scene, so there is no feed to set.</summary> */
         NotRunning = 5,
+    }
+
+    /** <summary>What <see cref="ICommand.SetShownTime"/> did. Added in API 1.6.</summary> */
+    public enum ShownTimeResult
+    {
+        /** <summary>Never returned: the value of a result nobody set.</summary> */
+        Unknown = 0,
+        Ok = 1,
+        /** <summary>The caller does not hold the lock, which this call needs.</summary> */
+        NotLockHolder = 2,
+        /** <summary>No camera has that id now.</summary> */
+        UnknownCamera = 3,
+        /** <summary>The camera is a command feed or a kerbal camera, which always show the present.</summary> */
+        NotSupported = 4,
+        /** <summary>A number is not finite (NotAfterUt may be positive infinity), or Rate is negative.</summary> */
+        BadNumber = 5,
+        /** <summary>Kerbcast is not running in this scene.</summary> */
+        NotRunning = 6,
+        /**
+         * <summary>
+         * A clock was given while no light speed is set (<see cref="ICommand.SetLightSpeed"/>), so no earlier instant
+         * could be drawn; nothing changed. Null, the present, needs none.
+         * </summary>
+         */
+        NoLightSpeed = 7,
+    }
+
+    /** <summary>Why a part camera has no picture of an instant, for <see cref="ICommand.DrawableAt"/>. Added in API 1.6.</summary> */
+    public enum UndrawnReason
+    {
+        /** <summary>Kerbcast cannot say: no such camera, one that takes no shown time, a time that is not a number, or not running.</summary> */
+        Unknown = 0,
+        /** <summary>Nothing is in the way: the instant can be drawn.</summary> */
+        None = 1,
+        /** <summary>The recorded history does not reach that instant for the camera's craft.</summary> */
+        NoRecord = 2,
+        /** <summary>The camera was near enough to a body to need its ground drawn, and there is none to draw: its shape or surface texture cannot be had, or, in a frame, it is not built yet.</summary> */
+        NearTerrain = 3,
+        /** <summary>The camera was inside an atmosphere, and Scatterer or EVE is installed: Kerbcast cannot draw their sky and clouds for an earlier instant.</summary> */
+        InAtmosphere = 4,
+        /** <summary>The camera's part was on no recorded craft at that instant.</summary> */
+        PartAbsent = 5,
+        /** <summary>No light speed is set, so nothing can be placed at a past instant.</summary> */
+        NoLightSpeed = 6,
+        /**
+         * <summary>
+         * The lock was taken with <see cref="LockOptions.WithholdUnordered"/> and the camera has been told no time.
+         * Only a frame carries it: <see cref="ICommand.DrawableAt"/> never returns it. Such a frame stands for no
+         * instant: it carries the present as its time and is not marked as drawn from the record.
+         * </summary>
+         */
+        Withheld = 7,
     }
 
     public enum NetworkResult

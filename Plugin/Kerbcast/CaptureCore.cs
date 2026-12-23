@@ -71,7 +71,7 @@ namespace Kerbcast
         {
             public UniversalAsyncGPUReadbackRequest Request;
             public double CaptureTsMs;
-            // Mission time and UT epoch at render, carried with the readback so each ring frame names the UT it shows.
+            // Mission time the frame shows and UT epoch at render, carried with the readback so each ring frame names the UT it shows.
             public double CaptureUt;
             public uint CaptureEpoch;
             public double LiveLightTimeS;
@@ -93,6 +93,8 @@ namespace Kerbcast
         private readonly Action _resetErrorStreak;
         /* The camera's live bound, read at render beside the UT so a frame carries the value of its own instant. */
         private readonly Func<double> _liveLightTimeS;
+        /* Whether a frame of the present may no longer be shown; null for a camera that always may. */
+        private readonly Func<bool> _presentRefused;
 
         // Cached per Refresh tick via BeginTick. When false every timing bracket
         // is skipped so the OFF path makes zero GetTimestamp calls. When true the
@@ -109,7 +111,8 @@ namespace Kerbcast
             Action<string> logRateLimited,
             Action resetErrorStreak,
             Func<double> liveLightTimeS,
-            CaptureCounters counters)
+            CaptureCounters counters,
+            Func<bool> presentRefused = null)
         {
             _ring = ring;
             _counters = counters;
@@ -117,6 +120,7 @@ namespace Kerbcast
             _logRateLimited = logRateLimited;
             _resetErrorStreak = resetErrorStreak;
             _liveLightTimeS = liveLightTimeS;
+            _presentRefused = presentRefused;
         }
 
         internal RenderTexture CaptureRt => _captureRt;
@@ -131,7 +135,7 @@ namespace Kerbcast
            after Drain holds until the camera publishes. */
         internal bool HasFreeSlot => !_inFlight.Full;
 
-        /* The UT of the last frame issued, NaN before the first. */
+        /* The render UT of the last frame issued, whatever instant it shows, NaN before the first. */
         internal double LastPublishedUt { get; private set; } = double.NaN;
 
         // Select (or lazily create) the pooled render-target set for this size
@@ -208,13 +212,14 @@ namespace Kerbcast
             long reqStart = _telemetry ? Stopwatch.GetTimestamp() : 0;
             var request = UniversalAsyncGPUReadbackRequest.Request(_readbackRt, 0);
             int others = _inFlight.Count;
-            int slot = _inFlight.Issue(Time.frameCount);
+            int slot = _inFlight.Issue(Time.frameCount, meta.ShowsPresent);
             ref Pending p = ref _pending[slot];
             p.Request = request;
             p.CaptureTsMs = captureTsMs;
-            p.CaptureUt = Planetarium.fetch != null ? Planetarium.GetUniversalTime() : double.NaN;
+            double ut = Planetarium.fetch != null ? Planetarium.GetUniversalTime() : double.NaN;
+            p.CaptureUt = meta.ShownUt ?? ut;
             p.CaptureEpoch = CaptureEpoch.Game.Value;
-            p.LiveLightTimeS = LiveLightTimeNow();
+            p.LiveLightTimeS = meta.OwnLiveLightTimeS ?? LiveLightTimeNow();
             p.Fov = meta.FovDeg;
             p.MetaLength = meta.Json != null ? meta.Length : 0;
             if (p.MetaLength > 0)
@@ -223,7 +228,7 @@ namespace Kerbcast
                     p.Meta = new byte[Math.Max(p.MetaLength, 1024)];
                 Buffer.BlockCopy(meta.Json, 0, p.Meta, 0, p.MetaLength);
             }
-            LastPublishedUt = p.CaptureUt;
+            LastPublishedUt = ut;
             _counters.Publish(others);
             if (_telemetry)
             {
@@ -240,7 +245,9 @@ namespace Kerbcast
         }
 
         /* Drain every landed readback into the ring, oldest first, stopping at
-           the first still in flight so frames reach the ring in capture order. */
+           the first still in flight so frames reach the ring in capture order.
+           One that shows the present lands without being published when its
+           camera has been told since to show something else. */
         internal void Drain()
         {
             while (_inFlight.Count > 0)
@@ -255,7 +262,7 @@ namespace Kerbcast
                     continue;
                 }
                 _counters.Land(Time.frameCount - _inFlight.IssuedFrame(slot));
-                ProcessReadback(slot);
+                if (!(_inFlight.ShowsPresent(slot) && _presentRefused != null && _presentRefused())) ProcessReadback(slot);
                 _pending[slot].Request = default;
                 _inFlight.Land();
             }

@@ -584,6 +584,12 @@ export interface DiscoveredCamera {
   flightId: number;
   /** Part-destruction lifecycle. `"active"` for live cameras. */
   lifecycle?: CameraLifecycle;
+  /** The game's own id of the part a part camera sits on, not `flightId`; absent for other kinds and older plugins. */
+  partFlightId?: number;
+  /** Game time (UT, seconds) the part ceased to exist, on a camera kept to show what it saw before; absent while the part exists. Set when it happens, not when the picture shown reaches it. */
+  partEndUt?: number;
+  /** Whether that part was seen destroyed; false for any other end or one not known, absent with `partEndUt`. */
+  partDestroyed?: boolean;
   partName: string;
   partTitle: string;
   cameraName: string;
@@ -1967,6 +1973,9 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
   private _captureUtAt = 0;
   /** Per-frame capture stamps from `frame-stamp`, for exact frame UT lookup. */
   private readonly frameStamps = new FrameStampStore();
+  /** Each camera's restart counter on its newest stamp, and who to tell when it changes. */
+  private readonly restartCounters = new Map<number, number>();
+  private readonly restartHandlers = new Set<(flightId: number) => void>();
   /** The same frames keyed by UT, for {@link frameAt}. */
   private readonly frameHistory = new FrameHistory();
   /** Each command camera's recent targets lists, for {@link commandCentreAt}. */
@@ -2056,9 +2065,11 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
 
   /**
    * Mission-time capture clock, from the sidecar's ~1Hz `settings-state`.
-   * `captureUt` is the KSP universal time (seconds) the current video was
-   * captured at, or null when no clock is known (old plugin/sidecar, or
-   * before the first push). `epoch` bumps on a UT discontinuity so a
+   * `captureUt` is the game's present (KSP universal time, seconds) as of the
+   * latest capture, or null when no clock is known (old plugin/sidecar, or
+   * before the first push). It is not the instant a camera shown an earlier
+   * one shows (its frames carry `fromRecord`): such a frame can be dated only
+   * by its own stamp. `epoch` bumps on a UT discontinuity so a
    * consumer can flush and resync. `warpRate` lets a consumer interpolate
    * `captureUt` between samples; defaults to 1.
    */
@@ -2071,13 +2082,33 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
   }
 
   /**
+   * Calls `handler` with a camera's flight id when its picture starts again
+   * from another instant, as the first frame of the new run is stamped.
+   * It compares restart counters, which start again in each scene, so a
+   * restart across a capture epoch change can go unreported: flush on a new
+   * epoch as well. Returns the unsubscribe function.
+   */
+  onRestart(handler: (flightId: number) => void): () => void {
+    this.restartHandlers.add(handler);
+    return () => this.restartHandlers.delete(handler);
+  }
+
+  private noteRestartCounter(flightId: number, counter: number): void {
+    const before = this.restartCounters.get(flightId);
+    this.restartCounters.set(flightId, counter);
+    if (before === undefined || before === counter) return;
+    for (const handler of [...this.restartHandlers]) handler(flightId);
+  }
+
+  /**
    * Mission time of one frame of `flightId`'s video. With the frame's RTP
    * timestamp (from `requestVideoFrameCallback` metadata `rtpTimestamp`, or a
    * `VideoFrame`'s metadata) and a matching stamp from the sidecar, the
-   * result is the exact UT the frame was rendered at, `source: "exact"`.
+   * result is the exact UT of the instant the frame shows, `source: "exact"`.
    * Otherwise it falls back to the capture clock extrapolated to `atMs`
-   * (default now, `performance.now()` clock), `source: "estimated"`. `null`
-   * only when there is no stamp and no clock either.
+   * (default now, `performance.now()` clock), `source: "estimated"`: the
+   * game's present, which does not hold for a camera shown an earlier
+   * instant. `null` only when there is no stamp and no clock either.
    */
   frameUt(flightId: number, rtpTimestamp?: number | null, atMs?: number): FrameUt | null {
     if (rtpTimestamp != null) {
@@ -2112,7 +2143,8 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
    * frame (within the last second), or the newest stamp that arrived more
    * than {@link STAMP_TO_DISPLAY_MAX_MS} before the frame was shown. Only
    * with no stamp at all does it fall back to the capture clock, which
-   * leads. All this assumes `video` plays the stream as it arrives: a host
+   * leads, and which is the game's present: for a camera shown an earlier
+   * instant it is wrong by that much, so date such frames only by stamps. All this assumes `video` plays the stream as it arrives: a host
    * that holds frames back on its own delay hides which frame is shown, so
    * the estimate runs ahead by that delay. Such a host looks its frame up
    * with {@link frameAt} instead.
@@ -3667,6 +3699,7 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
       case "frame-stamp":
         this.frameStamps.record(msg.content);
         this.frameHistory.record(msg.content);
+        this.noteRestartCounter(msg.content.flightId, msg.content.restartCounter ?? 0);
         break;
       case "scene-state-changed":
         this._inFlight = msg.content.inFlight;

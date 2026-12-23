@@ -636,6 +636,26 @@ export interface CameraState {
 	 * same camera (send `SetTrackTarget` with `none` to hand back to kOS).
 	 */
 	trackMode?: TrackMode;
+	/**
+	 * The game's own id of the part a part camera sits on
+	 * (`Part.flightID`), which is not `flight_id`. `None` for every other
+	 * kind, and from plugins that do not report it.
+	 */
+	partFlightId?: number;
+	/**
+	 * The game time (UT, seconds) a part camera's part ceased to exist, for
+	 * a camera kept to show what it saw before. Sent when it happens, not
+	 * when a viewer's picture reaches it. The camera stays `Active`. `None`
+	 * while the part exists, and from plugins that do not report it.
+	 */
+	partEndUt?: number;
+	/**
+	 * Whether that part was seen destroyed. `false` when it ended some other
+	 * way (unloaded, recovered, left on a wreck) or by a cause not known,
+	 * `None` whenever `part_end_ut` is. Sent when it happens, so a viewer
+	 * shown an earlier instant would learn the end before seeing it.
+	 */
+	partDestroyed?: boolean;
 	partName: string;
 	partTitle: string;
 	cameraName: string;
@@ -1220,7 +1240,7 @@ export interface FrameCommandState {
  * Mission-time stamp of one video frame, sent on the control channel just
  * before the frame's RTP packets. A browser matches it to a presented frame
  * by `rtp_timestamp` (`requestVideoFrameCallback` metadata `rtpTimestamp`),
- * which gives the exact UT that frame was rendered at.
+ * which gives the exact UT of the instant that frame shows.
  */
 export interface FrameStampPayload {
 	/** Camera the frame came from. */
@@ -1230,7 +1250,13 @@ export interface FrameStampPayload {
 	 * track for that camera.
 	 */
 	rtpTimestamp: number;
-	/** KSP universal time (seconds) the frame was rendered at. */
+	/**
+	 * KSP universal time (seconds) of the instant the frame shows: the
+	 * present it was rendered at, or with `from_record` the earlier
+	 * instant drawn. A black frame that stands for no instant (reason
+	 * `withheld`, or `partAbsent` from a kept camera given no instant)
+	 * carries the present it was sent at and no `from_record`.
+	 */
 	captureUt: number;
 	/**
 	 * Capture epoch (see `SettingsStatePayload::capture_epoch`) `capture_ut`
@@ -1290,6 +1316,33 @@ export interface FrameStampPayload {
 	 * with `SetFrameStamps` `command: true`.
 	 */
 	command?: FrameCommandState;
+	/**
+	 * The frame was drawn from the plugin's record of an earlier instant,
+	 * `capture_ut`, or is black in place of one. Absent for a frame of the
+	 * scene as it stood, and for a black frame that stands for no instant
+	 * (see `capture_ut`).
+	 */
+	fromRecord?: boolean;
+	/**
+	 * Why the frame is black: `noRecord`, `nearTerrain`, `inAtmosphere`,
+	 * `partAbsent`, `noLightSpeed`, `withheld` or `unknown`. Take a value
+	 * not listed here as `unknown`. Absent when the frame has a picture.
+	 */
+	undrawnReason?: string;
+	/**
+	 * Changes when the camera's picture starts again from another instant,
+	 * so `capture_ut` may be earlier than the frame before. It starts
+	 * again in each scene, so compare it only within one `capture_epoch`.
+	 * Absent means 0.
+	 */
+	restartCounter?: number;
+	/**
+	 * The pan the frame was drawn with, degrees; positive yaw is right,
+	 * positive pitch is up. Absent for a camera that does not pan, from a
+	 * black frame, and from plugins that do not report it.
+	 */
+	panYaw?: number;
+	panPitch?: number;
 }
 
 export interface HelloPayload {
@@ -1741,10 +1794,12 @@ export interface SettingsStatePayload {
 	 */
 	throttleMainScreen: boolean;
 	/**
-	 * KSP mission time (`Planetarium.GetUniversalTime()`, seconds) at
-	 * which the video currently being produced was captured. `None` =
-	 * no clock yet (old plugin/sidecar, or first status not seen); a
-	 * consumer treats that as "unknown" and keeps a live passthrough.
+	 * KSP mission time (`Planetarium.GetUniversalTime()`, seconds): the
+	 * game's present as of the latest capture. It is not the instant a
+	 * camera shown an earlier one (a frame with `from_record`) shows, so
+	 * such a frame is dated only by its own stamp. `None` = no clock yet
+	 * (old plugin/sidecar, or first status not seen); a consumer treats
+	 * that as "unknown" and keeps a live passthrough.
 	 */
 	captureUt?: number;
 	/**

@@ -18,6 +18,7 @@ namespace Kerbcast.Api.Testing
         readonly Dictionary<uint, List<CommandTarget>> targets = new Dictionary<uint, List<CommandTarget>>();
         readonly Dictionary<uint, Aim> aims = new Dictionary<uint, Aim>();
         readonly Dictionary<uint, OpticsSettings> optics = new Dictionary<uint, OpticsSettings>();
+        readonly Dictionary<uint, ShownTime> shownTimes = new Dictionary<uint, ShownTime>();
         readonly Dictionary<uint, List<NetworkVantage>> networks = new Dictionary<uint, List<NetworkVantage>>();
         readonly Dictionary<uint, NetworkOptions> networkOptions = new Dictionary<uint, NetworkOptions>();
         readonly Dictionary<uint, List<NetworkVantageStatus>> networkStatus = new Dictionary<uint, List<NetworkVantageStatus>>();
@@ -51,6 +52,8 @@ namespace Kerbcast.Api.Testing
         public string SilentText { get; private set; }
         public string ReservedOwner { get; private set; }
         public string ReservedAssembly { get; private set; }
+        /** <summary>Whether the reservation's owner last took the lock with WithholdUnordered, so a reserved scene starts with it.</summary> */
+        public bool ReservedWithholds { get; private set; }
 
         /** <summary>The holder's light speed; null (no delay) until set, and again after the lock is released or the scene changes.</summary> */
         public double? LightSpeed { get; private set; }
@@ -69,6 +72,33 @@ namespace Kerbcast.Api.Testing
 
         /** <summary>The optics override on each feed, as set and not cleared.</summary> */
         public IReadOnlyDictionary<uint, OpticsSettings> Optics => optics;
+
+        /** <summary>The clock on each camera, as set and not cleared. A null value is a camera told to show the present; one never told anything is absent.</summary> */
+        public IReadOnlyDictionary<uint, ShownTime> ShownTimes => shownTimes;
+
+        /**
+         * <summary>
+         * Answers DrawableAt for a part camera and an instant that is a number; None when unset. As in Kerbcast, an instant
+         * after the camera's <see cref="CameraView.PartEndUt"/> reads PartAbsent first, and with no light speed set any
+         * other reads NoLightSpeed: this double keeps no game time, so it takes every instant as an earlier one.
+         * </summary>
+         */
+        public Func<uint, double, UndrawnReason> DrawableJudge { get; set; }
+
+        /** <summary>The seconds of history KeepHistory last asked for, 0 for none. It survives a scene change, as Kerbcast's does.</summary> */
+        public double KeptHistoryS { get; private set; }
+
+        /** <summary>Who asked for KeptHistoryS, null while it is 0.</summary> */
+        public string KeptHistoryOwner { get; private set; }
+
+        /** <summary>A different game loading, which ends KeepHistory. The lock and clocks are ChangeScene's.</summary> */
+        public void LoadDifferentGame() => EndKeep();
+
+        void EndKeep()
+        {
+            KeptHistoryS = 0;
+            KeptHistoryOwner = null;
+        }
 
         /**
          * <summary>
@@ -178,6 +208,7 @@ namespace Kerbcast.Api.Testing
                 {
                     ReservedOwner = null;
                     ReservedAssembly = null;
+                    ReservedWithholds = false;
                 }
             }
             bool reserved = ReservedOwner != null && AssemblyLoaded(ReservedAssembly);
@@ -191,7 +222,8 @@ namespace Kerbcast.Api.Testing
             }
             EndTenure();
             /* A reserved scene starts locked with every craft unknown until the owner attaches and publishes. */
-            if (reserved) LockOptions = LockOptions.WorldModelRequired;
+            if (reserved) LockOptions = LockOptions.WorldModelRequired | (ReservedWithholds ? LockOptions.WithholdUnordered : LockOptions.None);
+            if (reserved && KeptHistoryOwner != ReservedOwner) EndKeep();
             kc.Record("(scene change)");
         }
 
@@ -204,8 +236,10 @@ namespace Kerbcast.Api.Testing
         public void ReleaseByPlayer()
         {
             kc.Record("(player release)");
+            if (ReservedOwner != null && ReservedOwner == KeptHistoryOwner) EndKeep();
             ReservedOwner = null;
             ReservedAssembly = null;
+            ReservedWithholds = false;
             LoseLock(LockLossReason.ReleasedByPlayer);
         }
 
@@ -257,6 +291,7 @@ namespace Kerbcast.Api.Testing
                 LockOptions = options;
                 SilentText = silentText;
                 Heartbeats++;
+                if (owner == ReservedOwner) ReservedWithholds = (options & LockOptions.WithholdUnordered) != 0;
                 if (renewed)
                 {
                     /* A renewal keeps a return to truth unless it newly requires a world model. */
@@ -269,6 +304,8 @@ namespace Kerbcast.Api.Testing
             }
             aims.Clear();
             optics.Clear();
+            shownTimes.Clear();
+            if (KeptHistoryOwner != owner) EndKeep();
             ReturnedToTruth = false;
             return LockResult.Taken;
         }
@@ -303,6 +340,7 @@ namespace Kerbcast.Api.Testing
             if (!string.Equals(ReservedAssemblies.Bare(ownerAssembly), caller, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException($"'{ownerAssembly}' is not the calling assembly ('{caller}')", nameof(ownerAssembly));
             kc.Record($"Reserve {owner} {ownerAssembly}");
+            if (ReservedOwner != owner) ReservedWithholds = false;
             ReservedOwner = owner;
             ReservedAssembly = ownerAssembly;
         }
@@ -312,8 +350,10 @@ namespace Kerbcast.Api.Testing
             kc.Enter("ClearReservation", ApiFeature.CommandLock);
             kc.Record($"ClearReservation {owner}");
             if (owner == null || ReservedOwner != owner) return;
+            if (KeptHistoryOwner == owner) EndKeep();
             ReservedOwner = null;
             ReservedAssembly = null;
+            ReservedWithholds = false;
         }
 
         public bool SetLightSpeed(string owner, double? metresPerSecond)
@@ -569,6 +609,66 @@ namespace Kerbcast.Api.Testing
             return vantage == null ? new VantageResolution() : Copy(resolution);
         }
 
+        /** <summary>As Kerbcast's: the lock's holder only, on a camera Cameras lists now, and a clock only with a light speed set. An accepted call is in ShownTimes.</summary> */
+        public ShownTimeResult SetShownTime(uint flightId, ShownTime shown, string owner)
+        {
+            kc.Enter("SetShownTime", ApiFeature.ShownTime);
+            kc.Record($"SetShownTime {flightId} {shown?.ToString() ?? "null"} {owner}");
+            if (owner == null || LockOwner != owner) return ShownTimeResult.NotLockHolder;
+            Heartbeats++;
+            if (!TakesShownTime(flightId, out var refusal)) return refusal;
+            if (shown == null)
+            {
+                shownTimes[flightId] = null;
+                return ShownTimeResult.Ok;
+            }
+            if (!Vec3d.Finite(shown.AtUt) || !Vec3d.Finite(shown.ShownUt) || !NotNegative(shown.Rate)
+                || double.IsNaN(shown.NotAfterUt) || double.IsNegativeInfinity(shown.NotAfterUt))
+                return ShownTimeResult.BadNumber;
+            if (LightSpeed == null) return ShownTimeResult.NoLightSpeed;
+            shownTimes[flightId] = new ShownTime
+            {
+                AtUt = shown.AtUt, ShownUt = shown.ShownUt, Rate = shown.Rate, NotAfterUt = shown.NotAfterUt, Restart = shown.Restart,
+            };
+            return ShownTimeResult.Ok;
+        }
+
+        public UndrawnReason DrawableAt(uint flightId, double ut)
+        {
+            kc.Enter("DrawableAt", ApiFeature.ShownTime);
+            kc.Record($"DrawableAt {flightId} {ut}");
+            if (double.IsNaN(ut) || !TakesShownTime(flightId, out _)) return UndrawnReason.Unknown;
+            if (ut > kc.Cameras.Peek(flightId).PartEndUt) return UndrawnReason.PartAbsent;
+            if (LightSpeed == null) return UndrawnReason.NoLightSpeed;
+            return DrawableJudge?.Invoke(flightId, ut) ?? UndrawnReason.None;
+        }
+
+        public bool KeepHistory(double seconds, string owner)
+        {
+            kc.Enter("KeepHistory", ApiFeature.ShownTime);
+            kc.Record($"KeepHistory {seconds} {owner}");
+            bool holds = owner != null && LockOwner == owner;
+            if (holds) Heartbeats++;
+            if (!NotNegative(seconds)) return false;
+            if (!holds && !(seconds == 0 && owner != null && KeptHistoryOwner == owner)) return false;
+            KeptHistoryS = seconds;
+            KeptHistoryOwner = seconds > 0 ? owner : null;
+            return true;
+        }
+
+        bool TakesShownTime(uint flightId, out ShownTimeResult refusal)
+        {
+            refusal = ShownTimeResult.Ok;
+            if (feeds.Exists(f => f.FlightId == flightId)) refusal = ShownTimeResult.NotSupported;
+            else
+            {
+                var view = kc.Cameras.Peek(flightId);
+                if (view == null) refusal = ShownTimeResult.UnknownCamera;
+                else if (view.Kind != CameraKind.Part) refusal = ShownTimeResult.NotSupported;
+            }
+            return refusal == ShownTimeResult.Ok;
+        }
+
         static VantageResolution Copy(VantageResolution r) => new VantageResolution
         {
             Known = r.Known, FovMinDeg = r.FovMinDeg, FrameWidthPx = r.FrameWidthPx, FrameHeightPx = r.FrameHeightPx,
@@ -602,6 +702,7 @@ namespace Kerbcast.Api.Testing
         {
             aims.Clear();
             optics.Clear();
+            shownTimes.Clear();
             Heartbeats = 0;
             LightSpeed = null;
             LockOptions = LockOptions.None;

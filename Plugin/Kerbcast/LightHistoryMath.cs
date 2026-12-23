@@ -178,6 +178,10 @@ namespace Kerbcast
     internal static class LightHistoryMath
     {
         public const double PositionToleranceM = 1.0;
+        /* At rest on a surface a craft must not float above it or sink into it. */
+        public const double SurfaceToleranceM = 0.05;
+        /* Between the two tolerances entries come no faster than this, so a slow drive or a craft bobbing in water stays cheap. */
+        public const double SurfaceIntervalS = 0.5;
         public const double AngleToleranceRad = 0.1 * Math.PI / 180.0;
         /* The 10 Hz cap on gated entries. */
         public const double MinIntervalS = 0.1;
@@ -344,7 +348,10 @@ namespace Kerbcast
         public static bool Departs(in HistoryEntry last, double mu, in HistoryState now, bool checkAttitude)
         {
             var p = Predict(last, mu, now.Ut);
-            if ((p.Position - now.Position).Magnitude > PositionToleranceM) return true;
+            double off = (p.Position - now.Position).Magnitude;
+            if (off > PositionToleranceM) return true;
+            if (off > SurfaceToleranceM && last.Kind == HistoryKind.Surface && now.Kind == HistoryKind.Surface
+                && now.Ut - last.Ut >= SurfaceIntervalS) return true;
             return checkAttitude && DQuat.AngleBetween(p.Attitude, now.Attitude) > AngleToleranceRad;
         }
 

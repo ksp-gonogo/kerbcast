@@ -139,6 +139,37 @@ Check(c != null && c.ContainsKey("waitingForTarget") && !(bool)c["waitingForTarg
     var w = MiniJson.Parse(sb.ToString()) as Dictionary<string, object>;
     Check(w != null && (bool)w["waitingForTarget"] && !(bool)w["hasFix"], "a feed at its placeholder says it is waiting for a target, with no fix");
 }
+/* A part camera's frame says which instant it shows and how it was aimed. */
+{
+    byte[] own = null;
+    Dictionary<string, object> Read(FrameShown shown)
+    {
+        int n = FrameMetaJson.Encode(double.NaN, null, null, sb, ref own, 4096, shown);
+        return n == 0 ? null : MiniJson.Parse(Encoding.UTF8.GetString(own, 0, n)) as Dictionary<string, object>;
+    }
+    Check(Read(FrameShown.Plain) == null, "a plain live frame of a fixed camera needs no metadata");
+    var recorded = FrameShown.Plain;
+    recorded.FromRecord = true;
+    recorded.Restarts = 3;
+    recorded.PanYaw = -12.5;
+    recorded.PanPitch = 0;
+    recorded.Undrawn = Kerbcast.Api.UndrawnReason.NearTerrain;
+    var told = Read(recorded);
+    Check(told != null && (bool)told["fromRecord"] && (double)told["restartCounter"] == 3 && (double)told["panYaw"] == -12.5
+        && (double)told["panPitch"] == 0 && told["undrawnReason"] as string == "nearTerrain", "the shown instant's fields read back, a level pitch included");
+    Check(told != null && told.Count == FrameShown.Keys.Length, "and nothing else");
+    foreach (var key in FrameShown.Keys) Check(told != null && told.ContainsKey(key), $"a filled frame writes '{key}'");
+    var texts = new HashSet<string>();
+    foreach (Kerbcast.Api.UndrawnReason r in Enum.GetValues(typeof(Kerbcast.Api.UndrawnReason)))
+    {
+        string text = FrameShown.ReasonText(r), name = r.ToString();
+        Check(text == char.ToLowerInvariant(name[0]) + name.Substring(1) && texts.Add(text), $"reason {name} is sent as '{text}'");
+    }
+    int beside = FrameMetaJson.Encode(0.05, null, results, sb, ref own, 4096, recorded);
+    var besideRead = MiniJson.Parse(Encoding.UTF8.GetString(own, 0, beside)) as Dictionary<string, object>;
+    Check(besideRead != null && besideRead.ContainsKey("boundaryM") && besideRead.ContainsKey("anchors") && besideRead.ContainsKey("panYaw"), "beside the boundary and the anchors");
+}
+
 small = FrameMetaJson.Encode(0.05, cmd, results, sb, ref buf, 600);
 var trimmed = MiniJson.Parse(Encoding.UTF8.GetString(buf, 0, small)) as Dictionary<string, object>;
 Check(trimmed != null && trimmed.ContainsKey("command") && (trimmed["anchors"] as List<object>)?.Count == 1,

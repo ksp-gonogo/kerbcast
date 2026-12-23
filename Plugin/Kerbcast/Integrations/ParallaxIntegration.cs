@@ -34,6 +34,7 @@ namespace Kerbcast
         public string Name => "Parallax";
         public bool ForcesNoMsaa => false;
         public bool NeedsPerFrame => false;
+        public bool FinishedImageOnly => false;
         public CameraLayers AppliesToLayers => CameraLayers.Near | CameraLayers.Far;
 
         public bool IsAvailable { get { Probe(); return _ready; } }

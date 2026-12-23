@@ -129,7 +129,8 @@ export const UT_RETRY_FRAMES = 256;
 
 /**
  * A frame's mission time, from its capture stamp. `laterEpoch` marks a stamp
- * from a capture epoch after the recording's own (a revert or quickload);
+ * from after the recording's own run: a later capture epoch (a revert or
+ * quickload), or a picture that started again from another instant;
  * null means no stamp has arrived yet.
  */
 export type FrameUtLookup = (rtpTimestamp: number) => { ut: number } | { ut?: undefined; laterEpoch: true } | null;

@@ -575,8 +575,33 @@ WorldModelBuilder One(IWorldModelPublisher p, long seq, long epoch)
 
     var noted = new LockReservation();
     noted.Reserve("modA", "ModA.dll");
-    noted.NoteSilentText("modB", "not mine");
-    noted.NoteSilentText("modA", "Uplink silent");
+    int notedSaves = 0;
+    noted.Changed = () => notedSaves++;
+    noted.NoteTake("modB", "not mine", LockOptions.WithholdUnordered);
+    Check(noted.StartOptions == LockOptions.WorldModelRequired && notedSaves == 0, "lock: another owner's take is not noted, and a reserved scene starts requiring a world model alone");
+    noted.NoteTake("modA", "Uplink silent", LockOptions.None);
+    Check(noted.StartOptions == LockOptions.WorldModelRequired && notedSaves == 1, "lock: an owner who never withholds changes nothing");
+    noted.NoteTake("modA", "Uplink silent", LockOptions.WorldModelRequired | LockOptions.WithholdUnordered);
+    noted.NoteTake("modA", "Uplink silent", LockOptions.WithholdUnordered);
+    Check(noted.StartOptions == (LockOptions.WorldModelRequired | LockOptions.WithholdUnordered) && notedSaves == 2,
+        "lock: the reservation starts scenes withholding once its owner last took the lock so, saved once");
+    noted.Reserve("modA", "ModA.dll");
+    Check(noted.WithholdUnordered, "lock: reserving again keeps it");
+    var loaded = new LockReservation();
+    loaded.Load("modA", "ModA.dll", "quiet", "True");
+    Check(loaded.WithholdUnordered && loaded.SilentText == "quiet", "lock: it loads back as saved");
+    loaded.Load("modA", "ModA.dll", "quiet", null);
+    Check(!loaded.WithholdUnordered && loaded.Held, "lock: a reservation saved before the option existed loads without it");
+    loaded.Load("modA", "ModA.dll", null, "nonsense");
+    Check(!loaded.WithholdUnordered && loaded.Held, "lock: and so does a value that is not a boolean");
+    noted.NoteTake("modA", "Uplink silent", LockOptions.None);
+    Check(!noted.WithholdUnordered, "lock: a later take without it turns it off");
+    var other = new LockReservation();
+    other.Reserve("modA", "ModA.dll");
+    other.NoteTake("modA", null, LockOptions.WithholdUnordered);
+    other.Clear("modA");
+    other.Reserve("modB", "ModB.dll");
+    Check(!other.WithholdUnordered, "lock: the next owner starts without it");
     Check(noted.SilentText == "Uplink silent", "lock: the reservation keeps the silence text its owner last took the lock with");
 }
 
@@ -1510,7 +1535,7 @@ sealed class RealCommand
         Store = new WorldModelStore(null, Sites.Replace);
         Lock = new CommandLock(Store, null);
         if (Reservation.Held && _assemblyLoaded(Reservation.Assembly))
-            Lock.Take(Reservation.Owner, LockOptions.WorldModelRequired, null, _now());
+            Lock.Take(Reservation.Owner, Reservation.StartOptions, null, _now());
     }
 }
 

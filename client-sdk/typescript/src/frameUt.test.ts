@@ -38,6 +38,13 @@ describe("FrameStampStore", () => {
     expect(store.lookup(1, 5)).toEqual({ ut: 1, epoch: 0, liveLightTimeS: 0, boundaryM: 0.05, command });
   });
 
+  it("carries which instant a frame shows and how it was aimed", () => {
+    const store = new FrameStampStore();
+    const shown = { fromRecord: true, undrawnReason: "nearTerrain", restartCounter: 3, panYaw: -12.5, panPitch: 0 };
+    store.record({ flightId: 1, rtpTimestamp: 5, captureUt: 1, captureEpoch: 0, ...shown });
+    expect(store.lookup(1, 5)).toEqual({ ut: 1, epoch: 0, ...shown });
+  });
+
   it("clear forgets everything", () => {
     const store = new FrameStampStore();
     store.record({ flightId: 1, rtpTimestamp: 5, captureUt: 1, captureEpoch: 0 });

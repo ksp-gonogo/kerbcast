@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Standalone contract test for PastGroundMath.cs (the ground drawn under a
+       camera that shows the past: stock's quad grid, the rings of tiles, how
+       they join and how they are built in slices), when a recorded path is
+       read for it, and that a craft shown on it stands on it. Run: `dotnet run`. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <NoWarn>CS0649</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Kerbcast/PastGroundMath.cs" />
+    <Compile Include="../Kerbcast/PastGroundPlan.cs" />
+    <Compile Include="../Kerbcast/PastGroundShares.cs" />
+    <Compile Include="../Kerbcast.API/Enums.cs" />
+    <Compile Include="../Kerbcast/PastLens.cs" />
+    <Compile Include="../Kerbcast/FarTerrain.cs" />
+    <Compile Include="../Kerbcast/AerialFog.cs" />
+    <Compile Include="../Kerbcast/PictureBoundary.cs" />
+    <Compile Include="../Kerbcast/PastInstant.cs" />
+    <Compile Include="../Kerbcast/LightHistory.cs" />
+    <Compile Include="../Kerbcast/LightHistoryHolders.cs" />
+    <Compile Include="../Kerbcast/MotionLine.cs" />
+    <Compile Include="../Kerbcast/PartStateHistory.cs" />
+    <Compile Include="../Kerbcast/AimHistory.cs" />
+    <Compile Include="../Kerbcast/LightHistoryMath.cs" />
+    <Compile Include="../Kerbcast/LightHistorySave.cs" />
+    <Compile Include="../Kerbcast/CommandCameraMath.cs" />
+    <Compile Include="../Kerbcast/CraftFixState.cs" />
+  </ItemGroup>
+</Project>

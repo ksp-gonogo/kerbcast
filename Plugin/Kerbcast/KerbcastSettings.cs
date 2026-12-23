@@ -361,6 +361,9 @@ namespace Kerbcast
         /* Debug: every 10 seconds each command camera re-renders its backdrop several ways and logs what its sky is made of. A visible hitch with several cameras, so off for normal play. Static so the rig reads it without the settings instance. */
         public static bool DebugSkyProbe { get; private set; } = false;
 
+        /* Debug: draws recorded instants inside an atmosphere even with Scatterer or EVE installed, whose sky and clouds then come out wrong. Off, such an instant is black. */
+        public static bool DebugPastInAirWithScattererOrEve { get; private set; } = false;
+
         // Low-overhead in-plugin performance telemetry (Recommendation 1 from
         // the profiling study). When true, KerbcastCamera.Refresh times each
         // render phase (galaxy / scaled / near / blit / readback) with
@@ -658,6 +661,7 @@ namespace Kerbcast
             ApplyBool(node, "DebugCameraLogging", v => DebugCameraLogging = v);
             ApplyBool(node, "DebugShowOwnCraft", v => DebugShowOwnCraft = v);
             ApplyBool(node, "DebugSkyProbe", v => DebugSkyProbe = v);
+            ApplyBool(node, "DebugPastInAirWithScattererOrEve", v => DebugPastInAirWithScattererOrEve = v);
             ApplyBool(node, "EnableTelemetry", v => EnableTelemetry = v);
             ApplyBool(node, "ForceAtmosphericFx", v => ForceAtmosphericFx = v);
             ApplyVector3(node, "DebugWindDirection", v => DebugWindDirection = v);

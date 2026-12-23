@@ -49,11 +49,17 @@ namespace Kerbcast
             }
         }
 
-        public void ApplyToLayer(Camera cam, CameraLayers layer)
+        public void ApplyToLayer(Camera cam, CameraLayers layer) => Apply(cam, layer, false);
+
+        /* ApplyToLayer with only the mods that work on the finished image, for a camera that must draw nothing of the live scene. */
+        public void ApplyFinishedImage(Camera cam, CameraLayers layer) => Apply(cam, layer, true);
+
+        private void Apply(Camera cam, CameraLayers layer, bool finishedImageOnly)
         {
             if (cam == null) return;
             foreach (var i in _integrations)
             {
+                if (finishedImageOnly && !i.FinishedImageOnly) continue;
                 if (!SafeAvailable(i)) continue;
                 if ((i.AppliesToLayers & layer) == 0) continue;
                 try { i.ApplyToLayer(cam, layer); }

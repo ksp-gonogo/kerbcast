@@ -36,6 +36,7 @@ namespace Kerbcast
                 _reservation = new LockReservation();
                 Load(_reservation);
                 _reservation.Changed = Saved;
+                _reservation.Cleared = LightHistoryHost.Keep.ReservationCleared;
                 LightHistoryHost.History.SetReservationHeld(_reservation.Held);
                 return _reservation;
             }
@@ -85,7 +86,8 @@ namespace Kerbcast
                     /* TakeLock and Reserve already refuse such text; never write a node something could break out of. */
                     string node = SettingsLayer.Node(NodeName,
                         new[] { "Kerbcast.API lock reservation: every scene starts locked for this owner while its", "assembly is loaded. Clear it in game (Difficulty Settings, Kerbcast, Release command lock)", "or delete this node with the game closed." },
-                        "owner", r.Owner, "assembly", r.Assembly, "silentText", string.IsNullOrEmpty(r.SilentText) ? null : r.SilentText);
+                        "owner", r.Owner, "assembly", r.Assembly, "silentText", string.IsNullOrEmpty(r.SilentText) ? null : r.SilentText,
+                        "withholdUnordered", r.WithholdUnordered ? "True" : null);
                     if (node == null)
                     {
                         Debug.LogError("[Kerbcast][CMDCAM] lock reservation not saved: its owner, assembly or silence text could break out of settings.cfg");
@@ -121,7 +123,7 @@ namespace Kerbcast
                     return;
                 }
                 var node = root.GetNode(NodeName);
-                if (node != null) r.Load(node.GetValue("owner"), node.GetValue("assembly"), node.GetValue("silentText"));
+                if (node != null) r.Load(node.GetValue("owner"), node.GetValue("assembly"), node.GetValue("silentText"), node.GetValue("withholdUnordered"));
             }
             catch (Exception ex)
             {

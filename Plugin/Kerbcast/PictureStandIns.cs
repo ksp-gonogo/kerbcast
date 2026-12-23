@@ -29,8 +29,14 @@ namespace Kerbcast
         private bool _pointsFailed;
         private bool _pointsOn;
         private CullView _view;
+        /* The layer a recorded instant is drawn on, with this frame's lens as the origin; -1 to draw in the scene, where things are. */
+        private int _layer = -1;
+        private readonly HashSet<uint> _drawnIds = new HashSet<uint>();
         private DVec3[] _bodyCentres;
         private double[] _bodyRadii;
+        /* The Sun as this camera draws it, when it does. */
+        private DVec3 _sunAt;
+        private bool _sunKnown;
 
         private struct Drawn
         {
@@ -40,6 +46,7 @@ namespace Kerbcast
             public double RadiusPx;
             public double PhaseCos;
             public CommandCameraTargetModel Model;
+            public bool Own;
         }
 
         private sealed class Larger : IComparer<Drawn>
@@ -62,27 +69,35 @@ namespace Kerbcast
          * and builds its models, outside the render so nothing is cloned while
          * switched off.
          * `hider` says which loaded craft this camera hides and which the
-         * scene draws itself.
+         * scene draws itself. False when a recorded instant's own craft has
+         * no model this frame: the camera stands on it, so the picture
+         * cannot be drawn without it.
          */
-        public void Prepare(CraftHider hider)
+        public bool Prepare(CraftHider hider)
         {
             var hidden = hider.HiddenPids;
             var rigDraws = hider.RigDrawn;
             _drawn.Clear();
             _candidates.Clear();
-            if (!LightTime.LightSpeed.HasValue) return;
+            bool past = _pass.ShowsPast;
+            if (!LightTime.LightSpeed.HasValue) return !past;
             var cam = _pass.View;
-            if (cam == null) return;
+            if (cam == null) return !past;
             long t0 = Stopwatch.GetTimestamp();
             var t = cam.transform;
             var rt = _pass.Target ?? cam.targetTexture;
             int rows = rt != null ? rt.height : cam.pixelHeight;
             double aspect = rt != null && rt.height > 0 ? (double)rt.width / rt.height : cam.aspect;
-            _view = CullView.Of(ToD(t.position), ToD(t.forward), ToD(t.up), cam.fieldOfView, aspect, rows);
-
-            for (int i = 0; i < hidden.Count; i++)
-                if (!rigDraws.Draws(hidden[i])) _candidates.Add(hidden[i]);
-            hider.Lingering.Collect(hider.SceneDrawn, rigDraws, _candidates);
+            /* A past picture draws its own craft first, then whatever the history has; what is loaded now does not come into it. */
+            _pass.Axes(cam, out var ahead, out var up);
+            _view = CullView.Of(past ? _pass.LensPoint : ToD(t.position), ahead, up, cam.fieldOfView, aspect, rows);
+            if (past) _candidates.Add(_pass.OwnPid);
+            else
+            {
+                for (int i = 0; i < hidden.Count; i++)
+                    if (!rigDraws.Draws(hidden[i])) _candidates.Add(hidden[i]);
+                hider.Lingering.Collect(hider.SceneDrawn, rigDraws, _candidates);
+            }
             int fromHidden = _candidates.Count;
             int culled = _pass.Candidates(_view, rigDraws, hider, _candidates);
             long t1 = Stopwatch.GetTimestamp();
@@ -90,28 +105,56 @@ namespace Kerbcast
             var sun = Planetarium.fetch != null ? Planetarium.fetch.Sun : null;
             int bodyCount = _candidates.Count > 0 ? _pass.DrawnBodies(ref _bodyCentres, ref _bodyRadii) : 0;
             int sunIndex = sun != null && FlightGlobals.Bodies != null ? FlightGlobals.Bodies.IndexOf(sun) : -1;
+            /* The Sun as this camera draws it, for the light on a craft; the present picture keeps to where it is. */
+            var sunAt = sun != null ? ToD(sun.position) : default;
+            bool sunLit = past ? _pass.TryDrawnSun(out sunAt) : sun != null;
+            _sunAt = sunAt;
+            _sunKnown = sunLit;
+            _drawnIds.Clear();
+            int unplaced = 0, offView = 0, unseen = 0;
             for (int i = 0; i < _candidates.Count; i++)
             {
                 uint pid = _candidates[i];
                 if (!_pass.TryPast(pid, out var seen, out _))
                 {
                     /* Only a solve from a real lens counts against a lingering craft. */
-                    if (_pass.TryLens(out _)) hider.Lingering.Missed(pid, hider.SceneDrawn);
+                    if (!past && _pass.TryLens(out _)) hider.Lingering.Missed(pid, hider.SceneDrawn);
+                    unplaced++;
                     continue;
                 }
-                hider.Lingering.Seen(pid);
+                /* Two ids can be one craft then: one that came off another since is still part of it. */
+                bool own = past && i == 0;
+                if (past)
+                {
+                    if (!_drawnIds.Add(seen.Pid)) continue;
+                }
+                else hider.Lingering.Seen(pid);
                 if (rigDraws.Draws(pid, seen.Pid)) continue;
-                if (seen.Pid == pid && !hider.SceneDraws(pid) && hider.Lingering.Contains(pid) && _pass.FliesOn(pid)) hider.Lingering.LeaveToCull(pid);
+                if (!past && seen.Pid == pid && !hider.SceneDraws(pid) && hider.Lingering.Contains(pid) && _pass.FliesOn(pid)) hider.Lingering.LeaveToCull(pid);
                 double size = seen.SizeM > 0 ? seen.SizeM : DrawnSubject.MinRadius;
                 var toward = seen.World - _view.Eye;
                 double d = toward.Magnitude;
                 double radiusPx = PictureCull.RadiusPx(size, d, _view.RadPerPxToward(toward));
-                if (radiusPx < PictureCull.CutoffPx || PictureCull.OutOfView(_view, seen.World, size)) continue;
-                if (!DrawnSpheres.Shown(_view.Eye, seen.World, _bodyCentres, _bodyRadii, bodyCount, sunIndex)) continue;
-                double phase = 1;
-                if (sun != null)
+                if (own)
                 {
-                    var toSun = (ToD(sun.position) - seen.World).Normalized;
+                    /* The craft the camera stands on is always drawn, by night too. */
+                    _drawn.Add(new Drawn { Pid = seen.Pid, Seen = seen, Distance = d, RadiusPx = double.PositiveInfinity, PhaseCos = 1, Own = true });
+                    continue;
+                }
+                if (radiusPx < PictureCull.CutoffPx || PictureCull.OutOfView(_view, seen.World, size))
+                {
+                    offView++;
+                    continue;
+                }
+                if (!DrawnSpheres.Shown(_view.Eye, seen.World, _bodyCentres, _bodyRadii, bodyCount, sunIndex))
+                {
+                    unseen++;
+                    continue;
+                }
+                double phase = 1;
+                if (sunLit)
+                {
+                    var toSun = (sunAt - seen.World).Normalized;
                     phase = DVec3.Dot(toSun, (toward * -1).Normalized);
                 }
                 _drawn.Add(new Drawn
@@ -125,23 +168,28 @@ namespace Kerbcast
             _drawn.Sort(s_larger);
             int models = 0;
             bool mayBuild = true;
+            bool ownModel = false;
             for (int i = 0; i < _drawn.Count && models < PictureCull.ModelCap; i++)
             {
                 var c = _drawn[i];
                 if (2 * c.RadiusPx < PictureCull.PointBelowPx) break;
                 if (c.Seen.Parts == null) continue;
-                c.Model = StandIns.For(c.Pid, c.Seen.Parts, ref mayBuild);
+                /* A camera rebuilt on another craft shows its own craft on its first frame, whoever else built a model this frame. */
+                c.Model = StandIns.For(c.Pid, c.Seen.Parts, ref mayBuild, past && c.Pid == _pass.OwnPid);
                 if (c.Model == null) continue;
                 _drawn[i] = c;
                 models++;
+                if (c.Own) ownModel = true;
             }
-            StandInCost.Prepared(t1 - t0, Stopwatch.GetTimestamp() - t1, _candidates.Count - fromHidden, culled, _drawn.Count);
+            StandInCost.Prepared(t1 - t0, Stopwatch.GetTimestamp() - t1, _candidates.Count - fromHidden, culled, _drawn.Count, unplaced, offView, unseen);
+            return !past || ownModel;
         }
 
-        /* Switches this frame's stand-ins on. */
-        public void Show()
+        /* Switches this frame's stand-ins on, in the scene, or on `layer` round the lens as origin. */
+        public void Show(int layer = -1)
         {
             if (_drawn.Count == 0) return;
+            _layer = layer;
             long t0 = Stopwatch.GetTimestamp();
             int models = 0, points = 0;
             var cam = _pass.View;
@@ -150,26 +198,21 @@ namespace Kerbcast
                 _points = PointBatch.Create(cam);
                 _pointsFailed = _points == null;
             }
-            _points?.Begin();
+            _points?.Begin(layer);
+            if (layer >= 0) PastPlumes.Begin(cam);
             for (int i = 0; i < _drawn.Count; i++)
             {
                 var c = _drawn[i];
                 if (c.Model != null && !c.Model.Gone)
                 {
-                    /* The history follows the centre of mass; the model hangs from its root part. */
-                    var at = PictureBoundary.Proxy(_view.Eye, c.Seen.World, out double scale);
-                    var com = c.Seen.Rotation * new Vector3(c.Seen.Parts.ComX, c.Seen.Parts.ComY, c.Seen.Parts.ComZ) * (float)scale;
-                    c.Model.Place(true, at - new DVec3(com.x, com.y, com.z), c.Seen.Rotation, (float)scale);
-                    _shown.Add(c.Model);
-                    c.Model.SetVisible(true, false);
+                    ShowModel(c);
                     models++;
-                    continue;
                 }
-                if (_points == null) continue;
-                var toward = (c.Seen.World - _view.Eye) * (1.0 / c.Distance);
-                double across = Math.Max(PointBatch.MinPx, 2 * c.RadiusPx);
-                _points.Add(_view, toward, c.Distance, across, (float)PictureCull.PointBrightness(c.RadiusPx, c.PhaseCos, across));
-                points++;
+                else if (_points != null && !double.IsInfinity(c.RadiusPx))
+                {
+                    AddPoint(c);
+                    points++;
+                }
             }
             if (_points != null && points > 0)
             {
@@ -177,15 +220,54 @@ namespace Kerbcast
                 _points.SetVisible(true);
                 _pointsOn = true;
             }
+            if (layer >= 0) PastPlumes.End(layer);
             StandInCost.Shown(Stopwatch.GetTimestamp() - t0, models, points);
+        }
+
+        /* Puts one craft's model where this camera sees it and switches it on: the only place a model gets its pose. */
+        private void ShowModel(in Drawn c)
+        {
+            c.Model.ShowStates(c.Pid, c.Seen.Ut);
+            /* The history follows the centre of mass; the model hangs from its root part. */
+            double scale;
+            var at = _layer >= 0 ? PastLens.Local(_view.Eye, c.Seen.World, out scale) : PictureBoundary.Proxy(_view.Eye, c.Seen.World, out scale);
+            var com = c.Seen.Rotation * new Vector3(c.Seen.Parts.ComX, c.Seen.Parts.ComY, c.Seen.Parts.ComZ) * (float)scale;
+            c.Model.Place(true, at - new DVec3(com.x, com.y, com.z), c.Seen.Rotation, (float)scale);
+            c.Model.FaceAir(c.Pid, c.Seen.Ut);
+            _shown.Add(c.Model);
+            if (_layer >= 0)
+            {
+                if (_sunKnown)
+                {
+                    var toSun = (_sunAt - c.Seen.World).Normalized;
+                    c.Model.FaceSun(new Vector3((float)toSun.X, (float)toSun.Y, (float)toSun.Z), c.Seen.Ut);
+                }
+                c.Model.MoveTo(_layer);
+                PastPlumes.Add(c.Model, c.Pid, c.Seen.Ut, (float)scale);
+            }
+            c.Model.SetVisible(true, false);
+        }
+
+        private void AddPoint(in Drawn c)
+        {
+            var toward = (c.Seen.World - _view.Eye) * (1.0 / c.Distance);
+            double across = Math.Max(PointBatch.MinPx, 2 * c.RadiusPx);
+            var view = _view;
+            if (_layer >= 0) view.Eye = default;
+            _points.Add(view, toward, c.Distance, across, (float)PictureCull.PointBrightness(c.RadiusPx, c.PhaseCos, across));
         }
 
         /* Undoes Show exactly, however far it got. */
         public void Restore()
         {
             for (int i = 0; i < _shown.Count; i++)
-                if (!_shown[i].Gone) _shown[i].SetVisible(false, false);
+            {
+                if (_shown[i].Gone) continue;
+                _shown[i].SetVisible(false, false);
+                _shown[i].MoveBack();
+            }
             _shown.Clear();
+            if (_layer >= 0) PastPlumes.Hide();
             if (_pointsOn) _points?.SetVisible(false);
             _pointsOn = false;
         }
@@ -218,6 +300,7 @@ namespace Kerbcast
         private readonly GameObject _go;
         private readonly MeshRenderer _renderer;
         private readonly Mesh _mesh;
+        private readonly int _sceneLayer;
         private readonly Material _material;
         private readonly Texture2D _texture;
         private readonly List<Vector3> _vertices = new List<Vector3>();
@@ -233,6 +316,7 @@ namespace Kerbcast
             if (_material.HasProperty(ColorId)) _material.SetColor(ColorId, Color.white);
             _mesh = new Mesh { name = "Kerbcast_PointsOfLight" };
             _mesh.MarkDynamic();
+            _sceneLayer = layer;
             _go = new GameObject("Kerbcast_PointsOfLight") { layer = layer };
             _go.AddComponent<MeshFilter>().sharedMesh = _mesh;
             _renderer = _go.AddComponent<MeshRenderer>();
@@ -261,8 +345,11 @@ namespace Kerbcast
             return new PointBatch(layer, shader);
         }
 
-        public void Begin()
+        /* Starts a frame's points, on `layer`, or on the scene's own for -1. */
+        public void Begin(int layer)
         {
+            int wanted = layer >= 0 ? layer : _sceneLayer;
+            if (_go != null && _go.layer != wanted) _go.layer = wanted;
             _vertices.Clear();
             _uv.Clear();
             _colors.Clear();
@@ -358,9 +445,9 @@ namespace Kerbcast
          * One already built for these parts is returned as it is; otherwise
          * one is built, or an idle one of the same craft changed to these
          * parts, only while `mayBuild`, which it then clears, and only once
-         * a frame however many cameras ask.
+         * a frame however many cameras ask, unless it is needed `atOnce`.
          */
-        public static CommandCameraTargetModel For(uint pid, Composition record, ref bool mayBuild)
+        public static CommandCameraTargetModel For(uint pid, Composition record, ref bool mayBuild, bool atOnce = false)
         {
             if (record == null) return null;
             float now = Time.realtimeSinceStartup;
@@ -382,7 +469,7 @@ namespace Kerbcast
                 }
                 if (now - e.UsedAt > ReuseAfterS) idle = e;
             }
-            if (!mayBuild || s_builtFrame == Time.frameCount) return null;
+            if (!atOnce && (!mayBuild || s_builtFrame == Time.frameCount)) return null;
             if (s_failedAt.TryGetValue(pid, out float failed) && now - failed < RetryAfterS) return null;
             mayBuild = false;
             s_builtFrame = Time.frameCount;
@@ -446,13 +533,18 @@ namespace Kerbcast
         private static int s_frame = -1;
         private static long s_cull, s_solve, s_show, s_build;
         private static int s_walked, s_culled, s_drawn, s_models, s_points;
+        private static long s_unplaced, s_offView, s_unseen;
         private static int s_frames;
         private static double s_sumMs, s_maxMs, s_cullMs, s_solveMs, s_showMs, s_buildMs;
         private static long s_sumWalked, s_sumCulled, s_sumDrawn, s_sumModels, s_sumPoints;
         private static float s_loggedAt;
 
-        public static void Prepared(long cull, long solve, int walked, int culled, int drawn)
+        /* `unplaced` had no place at the instant, `offView` was too small or outside the view, `unseen` was behind a body or in shadow. */
+        public static void Prepared(long cull, long solve, int walked, int culled, int drawn, int unplaced, int offView, int unseen)
         {
+            s_unplaced += unplaced;
+            s_offView += offView;
+            s_unseen += unseen;
             Frame();
             s_cull += cull;
             s_solve += solve;
@@ -507,12 +599,14 @@ namespace Kerbcast
             Debug.Log($"[Kerbcast][PICTURE] stand-in cost over {s_frames} frames: meanMs={(s_sumMs / s_frames).ToString("F4", inv)} "
                 + $"maxMs={s_maxMs.ToString("F4", inv)} cullMs/frame={(s_cullMs / s_frames).ToString("F4", inv)} "
                 + $"solveMs/frame={(s_solveMs / s_frames).ToString("F4", inv)} drawMs/frame={(s_showMs / s_frames).ToString("F4", inv)} "
-                + $"walked/frame={Per(s_sumWalked + s_sumCulled)} culled/frame={Per(s_sumCulled)} drawn/frame={Per(s_sumDrawn)} "
+                + $"walked/frame={Per(s_sumWalked + s_sumCulled)} culled/frame={Per(s_sumCulled)} unplaced/frame={Per(s_unplaced)} "
+                + $"offView/frame={Per(s_offView)} unseen/frame={Per(s_unseen)} drawn/frame={Per(s_sumDrawn)} "
                 + $"models/frame={Per(s_sumModels)} points/frame={Per(s_sumPoints)} buildMs={s_buildMs.ToString("F1", inv)}");
             s_loggedAt = now;
             s_frames = 0;
             s_sumMs = s_maxMs = s_cullMs = s_solveMs = s_showMs = s_buildMs = 0;
             s_sumWalked = s_sumCulled = s_sumDrawn = s_sumModels = s_sumPoints = 0;
+            s_unplaced = s_offView = s_unseen = 0;
         }
     }
 }

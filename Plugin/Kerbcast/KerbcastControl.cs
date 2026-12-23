@@ -137,9 +137,13 @@ namespace Kerbcast
             if (core == null || core.SceneEnding) return Api.LockResult.NotRunning;
             var result = core.CommandAuthority.Lock.Take(owner, options, silentText, Time.realtimeSinceStartup);
             if (result == Api.LockResult.HeldByOther) return result;
-            /* A reserved scene starts with the silence text the owner last took the lock with. */
-            LockReservationStore.Reservation.NoteSilentText(owner, silentText);
-            if (result == Api.LockResult.Taken) ResetFeeds(core);
+            /* A reserved scene starts with the silence text and WithholdUnordered the owner last took the lock with. */
+            LockReservationStore.Reservation.NoteTake(owner, silentText, options);
+            if (result == Api.LockResult.Taken)
+            {
+                LightHistoryHost.Keep.LockTaken(owner);
+                ResetFeeds(core);
+            }
             return result;
         }
 
@@ -174,7 +178,7 @@ namespace Kerbcast
         /* Every aim dropped, every feed's request resolved again for what the lock now allows, and every saved network's watch put back. */
         static void ResetFeeds(KerbcastCore core)
         {
-            core.CommandAuthority?.ClearOptics();
+            core.CommandAuthority?.ClearPerCamera();
             var cams = core.Cameras;
             for (int i = 0; i < cams.Count; i++)
                 if (cams[i] is KerbcastCamera c && c.Rig is CommandCameraRig gr) gr.SetAim(null, null);
@@ -317,6 +321,27 @@ namespace Kerbcast
                 + (string.IsNullOrEmpty(owner) ? "" : $" by {owner}"));
             return Api.OpticsResult.Ok;
         }
+
+        internal static Api.ShownTimeResult SetShownTimeCore(uint flightId, Api.ShownTime shown, string owner)
+        {
+            var auth = KerbcastCore.Instance?.CommandAuthority;
+            return auth == null
+                ? Api.ShownTimeResult.NotRunning
+                : auth.ShownTimes.Set(auth.Lock, flightId, ShownCameraOf(flightId), LightTime.LightSpeed.HasValue, shown, owner, Time.realtimeSinceStartup);
+        }
+
+        private static ShownCamera ShownCameraOf(uint flightId)
+        {
+            var cams = KerbcastCore.Instance?.Cameras;
+            if (cams != null)
+                for (int i = 0; i < cams.Count; i++)
+                    if (cams[i].FlightId == flightId)
+                        return cams[i] is KerbcastCamera c && c.Rig == null ? ShownCamera.Part : ShownCamera.Other;
+            return ShownCamera.None;
+        }
+
+        internal static bool KeepHistoryCore(double seconds, string owner) =>
+            LightHistoryHost.Keep.Keep(KerbcastCore.Instance?.CommandAuthority?.Lock, seconds, owner, Time.realtimeSinceStartup);
 
         /* Replaces `owner`'s anchors on camera `flightId`, or clears them with
            null or an empty list. Each anchor marks a part, a craft, a point on
@@ -798,10 +823,11 @@ namespace Kerbcast
         [System.Obsolete("Builds the obsolete KerbcastCameraView")]
         static KerbcastCameraView ToView(KerbcastCamera c)
         {
-            Vector3 fwd = c.BoresightWorld;
+            var kept = c.KeptData;
+            Vector3 fwd = kept == null ? c.BoresightWorld : Vector3.zero;
             // Lens position relative to the vessel CoM (falls back to raw world
             // if the vessel is gone), matching kOS's ship-relative frame.
-            Vector3 pos = c.PositionWorld;
+            Vector3 pos = kept == null ? c.PositionWorld : Vector3.zero;
             var vessel = c.Mount.Vessel;
             if (vessel != null) pos -= vessel.CoM;
             var part = c.Mount.OwningPart;
@@ -809,7 +835,7 @@ namespace Kerbcast
             {
                 FlightId = c.FlightId,
                 Kind = c.Rig is CommandCameraRig ? "command" : "part",
-                PartFlightId = part != null ? part.flightID : 0u,
+                PartFlightId = part != null ? part.flightID : kept?.PartFlightId ?? 0u,
                 CameraName = c.CameraName, PartName = c.PartName, PartTitle = c.PartTitle,
                 SupportsZoom = c.SupportsZoom, SupportsPan = c.SupportsPan,
                 Fov = c.Fov, FovMin = c.FovMin, FovMax = c.FovMax,

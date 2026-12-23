@@ -35,7 +35,7 @@ var guidB = Guid.NewGuid();
 
 // Entry point with nothing installed.
 Check(KerbcastApi.Instance == null, "Instance is null without Kerbcast");
-Check(KerbcastApi.ApiMinor == 5, "ApiMinor is 5 for API 1.5");
+Check(KerbcastApi.ApiMinor == 6, "ApiMinor is 6 for API 1.6");
 Check(KerbcastApi.Supports(ApiFeature.CameraControl) && KerbcastApi.Supports(ApiFeature.CraftIdentity)
     && KerbcastApi.Supports(ApiFeature.Throttle) && KerbcastApi.Supports(ApiFeature.CommandFeeds)
     && KerbcastApi.Supports(ApiFeature.LightSpeed) && KerbcastApi.Supports(ApiFeature.CommandLock)
@@ -45,6 +45,7 @@ Check(KerbcastApi.Supports(ApiFeature.Optics), "shipped: optics, from API 1.5");
 Check(KerbcastApi.Supports(ApiFeature.NetworkCameras), "shipped: network cameras, from API 1.5");
 Check(KerbcastApi.Supports(ApiFeature.GroundStations) && (int)ApiFeature.GroundStations == 10, "shipped: the ground station list, from API 1.5");
 Check(KerbcastApi.Supports(ApiFeature.LineOfSight) && (int)ApiFeature.LineOfSight == 11, "shipped: line of sight, from API 1.5");
+Check(KerbcastApi.Supports(ApiFeature.ShownTime) && (int)ApiFeature.ShownTime == 13, "shipped: shown time, from API 1.6");
 Check(KerbcastApi.Supports(ApiFeature.VantageResolution) && (int)ApiFeature.VantageResolution == 12, "shipped: vantage resolution, from API 1.5");
 Check(!KerbcastApi.Supports((ApiFeature)999), "an unknown feature is unsupported");
 {
@@ -75,6 +76,13 @@ Check(default(LensSource) == LensSource.Unknown && (int)LensSource.TrackingStati
 Check(default(OpticsResult) == OpticsResult.Unknown && (int)OpticsResult.Ok == 1 && (int)OpticsResult.NotLockHolder == 2
     && (int)OpticsResult.NotCommandFeed == 3 && (int)OpticsResult.BadNumber == 4 && (int)OpticsResult.NotRunning == 5
     && (int)ApiFeature.Optics == 8, "optics numbers are pinned");
+Check(default(ShownTimeResult) == ShownTimeResult.Unknown && (int)ShownTimeResult.Ok == 1 && (int)ShownTimeResult.NotLockHolder == 2
+    && (int)ShownTimeResult.UnknownCamera == 3 && (int)ShownTimeResult.NotSupported == 4 && (int)ShownTimeResult.BadNumber == 5
+    && (int)ShownTimeResult.NotRunning == 6 && (int)ShownTimeResult.NoLightSpeed == 7, "shown time results are pinned, an unset one Unknown");
+Check(default(UndrawnReason) == UndrawnReason.Unknown && (int)UndrawnReason.None == 1 && (int)UndrawnReason.NoRecord == 2
+    && (int)UndrawnReason.NearTerrain == 3 && (int)UndrawnReason.InAtmosphere == 4 && (int)UndrawnReason.PartAbsent == 5
+    && (int)UndrawnReason.NoLightSpeed == 6 && (int)UndrawnReason.Withheld == 7, "undrawn reasons are pinned, an unset one Unknown, never drawable");
+Check((int)LockOptions.WithholdUnordered == 2 && (int)LockOptions.WorldModelRequired == 1, "lock options are separate flags");
 Check(default(NetworkResult) == NetworkResult.Unknown && (int)NetworkResult.Ok == 1 && (int)NetworkResult.NotLockHolder == 2
     && (int)NetworkResult.NotCommandFeed == 3 && (int)NetworkResult.NoVantages == 4 && (int)NetworkResult.NotRunning == 5
     && (int)NetworkResult.BadVantage == 6 && (int)NetworkResult.BadAim == 7 && (int)NetworkResult.BadNumber == 8
@@ -514,6 +522,11 @@ using (var kc = RecordingKerbcast.Install())
     cmd.Reserve("modA", System.Reflection.Assembly.GetExecutingAssembly().GetName().Name);
     kc.Command.ChangeScene();
     Check(lostEvents.Count == 1 && kc.Command.LockOwner == "modA", "an unlocked scene's end raises nothing, and the reservation locks the next");
+    Check(kc.Command.LockOptions == LockOptions.WorldModelRequired, "requiring a world model alone while its owner never withheld");
+    cmd.TakeLock("modA", LockOptions.WithholdUnordered);
+    kc.Command.ChangeScene();
+    Check(kc.Command.LockOptions == (LockOptions.WorldModelRequired | LockOptions.WithholdUnordered), "and withholding once its owner did");
+    lostEvents.RemoveRange(1, lostEvents.Count - 1);
     kc.Command.ReleaseByPlayer();
     Check(lostEvents.Count == 2 && lostEvents[1].Reason == LockLossReason.ReleasedByPlayer && kc.Command.LockOwner == null
         && kc.Command.ReservedOwner == null, "the player's release frees the lock and clears the reservation");
@@ -588,6 +601,89 @@ var stranger = Guid.NewGuid();
 var strangerLost = ledger.Lost(IdentityChange.Destroy, 9, stranger, 95);
 Check(strangerLost.VesselId == stranger && ledger.TryGet(9, out lg) && lg == stranger && ledger.TryGetPersistentId(stranger, out lp) && lp == 9,
     "a craft first seen on its loss is learned");
+
+// Shown times and kept history.
+{
+    var fresh = new ShownTime();
+    Check(fresh.Rate == 1 && double.IsPositiveInfinity(fresh.NotAfterUt) && !fresh.Restart, "a new ShownTime runs at normal speed with no end and no restart");
+    Check(double.IsNaN(new CameraView().PartEndUt) && !new CameraView().HasViewers, "a view's part exists and nobody watches until set");
+    var kc = new RecordingKerbcast();
+    ICommand cmd = kc.Command;
+    kc.Cameras.Add(new CameraView { FlightId = 7, Kind = CameraKind.Part });
+    kc.Cameras.Add(new CameraView { FlightId = 8, Kind = CameraKind.Kerbal });
+    kc.Command.AddFeed(new CommandFeed { FlightId = 500, SiteKey = "KSC" });
+    var clock = new ShownTime { AtUt = 1000, ShownUt = 900 };
+    Check(cmd.SetShownTime(7, clock, "modA") == ShownTimeResult.NotLockHolder, "a shown time needs the lock even while nobody holds it");
+    Check(!cmd.KeepHistory(60, "modA") && !cmd.KeepHistory(0, "modA"), "and so does keeping history");
+    cmd.TakeLock("modA", LockOptions.WithholdUnordered);
+    Check(kc.Command.LockOptions == LockOptions.WithholdUnordered, "the lock's options are recorded");
+    int beats = kc.Command.Heartbeats;
+    Check(cmd.SetShownTime(7, clock, "modB") == ShownTimeResult.NotLockHolder && kc.Command.Heartbeats == beats, "only the holder sets one");
+    Check(cmd.SetShownTime(7, clock, "modA") == ShownTimeResult.NoLightSpeed && !kc.Command.ShownTimes.ContainsKey(7) && kc.Command.Heartbeats == beats + 1,
+        "with no light speed a clock is refused, as no earlier instant could be drawn, and the call is still a heartbeat");
+    Check(cmd.DrawableAt(7, 900) == UndrawnReason.NoLightSpeed, "and nothing reads as drawable");
+    cmd.SetLightSpeed("modA", 3e8);
+    beats = kc.Command.Heartbeats;
+    Check(cmd.SetShownTime(7, clock, "modA") == ShownTimeResult.Ok && kc.Command.ShownTimes[7].ShownUt == 900 && kc.Command.Heartbeats == beats + 1,
+        "the holder's is kept, and the call is a heartbeat");
+    clock.ShownUt = 1;
+    Check(kc.Command.ShownTimes[7].ShownUt == 900, "as a copy the caller cannot change afterwards");
+    Check(cmd.SetShownTime(9, clock, "modA") == ShownTimeResult.UnknownCamera, "an id with no camera now is UnknownCamera");
+    Check(cmd.SetShownTime(8, clock, "modA") == ShownTimeResult.NotSupported && cmd.SetShownTime(500, null, "modA") == ShownTimeResult.NotSupported,
+        "kerbal cameras and command feeds take none, not even null");
+    foreach (var bad in new[]
+    {
+        new ShownTime { AtUt = double.NaN }, new ShownTime { ShownUt = double.PositiveInfinity }, new ShownTime { Rate = -1 },
+        new ShownTime { Rate = double.PositiveInfinity }, new ShownTime { NotAfterUt = double.NaN }, new ShownTime { NotAfterUt = double.NegativeInfinity },
+    })
+        Check(cmd.SetShownTime(7, bad, "modA") == ShownTimeResult.BadNumber && kc.Command.ShownTimes[7].ShownUt == 900, $"{bad} is refused and changes nothing");
+    Check(cmd.SetShownTime(7, null, "modA") == ShownTimeResult.Ok && kc.Command.ShownTimes.ContainsKey(7) && kc.Command.ShownTimes[7] == null,
+        "null is kept as an order to show the present, apart from a camera never told anything");
+    cmd.SetLightSpeed("modA", null);
+    Check(cmd.SetShownTime(7, null, "modA") == ShownTimeResult.Ok, "the present needs no light speed");
+    cmd.SetLightSpeed("modA", 3e8);
+    Check(cmd.TakeLock("modA", LockOptions.WithholdUnordered) == LockResult.Renewed && kc.Command.ShownTimes.Count == 1, "a renewed lock keeps them");
+
+    beats = kc.Command.Heartbeats;
+    Check(cmd.DrawableAt(7, 900) == UndrawnReason.None && kc.Command.Heartbeats == beats, "DrawableAt reads None by default and is no heartbeat");
+    kc.Command.DrawableJudge = (id, ut) => ut < 500 ? UndrawnReason.NoRecord : UndrawnReason.None;
+    Check(cmd.DrawableAt(7, 400) == UndrawnReason.NoRecord && cmd.DrawableAt(7, 600) == UndrawnReason.None, "a test decides what can be drawn");
+    Check(cmd.DrawableAt(9, 600) == UndrawnReason.Unknown && cmd.DrawableAt(500, 600) == UndrawnReason.Unknown && cmd.DrawableAt(7, double.NaN) == UndrawnReason.Unknown,
+        "an unknown camera, a command feed and a NaN time read Unknown");
+
+    Check(cmd.KeepHistory(60, "modA") && kc.Command.KeptHistoryS == 60 && kc.Command.KeptHistoryOwner == "modA", "the holder keeps history");
+    Check(!cmd.KeepHistory(double.NaN, "modA") && !cmd.KeepHistory(double.PositiveInfinity, "modA") && !cmd.KeepHistory(-1, "modA")
+        && kc.Command.KeptHistoryS == 60, "a bad number changes nothing");
+    kc.Cameras.Add(new CameraView { FlightId = 12, Kind = CameraKind.Part, VesselPersistentId = 42, PartFlightId = 5, PartEndUt = 800 });
+    Check(kc.Cameras.KeptCameras().Count == 1 && kc.Cameras.KeptCameras()[0].PartFlightId == 5 && kc.Cameras.CamerasFor(42u).Count == 0,
+        "a camera whose part is gone is a kept one, never one of its craft's");
+    Check(cmd.DrawableAt(12, 900) == UndrawnReason.PartAbsent && cmd.DrawableAt(12, 700) == UndrawnReason.None,
+        "an instant after a kept camera's part ended reads PartAbsent, before the test's own judge");
+    kc.Command.ChangeScene();
+    Check(kc.Command.ShownTimes.Count == 0 && kc.Command.KeptHistoryS == 60, "a scene change clears shown times and keeps the history");
+    cmd.TakeLock("modA", LockOptions.None);
+    Check(kc.Command.KeptHistoryS == 60, "as does its owner taking the lock again");
+    cmd.SetShownTime(7, null, "modA");
+    cmd.ReleaseLock("modA");
+    Check(kc.Command.ShownTimes.Count == 0 && kc.Command.KeptHistoryS == 60, "a release clears shown times and keeps the history");
+    Check(cmd.KeepHistory(0, "modA") && kc.Command.KeptHistoryS == 0 && kc.Command.KeptHistoryOwner == null, "its owner ends it with 0, lock or not");
+    cmd.TakeLock("modA", LockOptions.None);
+    cmd.KeepHistory(60, "modA");
+    cmd.ReleaseLock("modA");
+    cmd.TakeLock("modB", LockOptions.None);
+    Check(kc.Command.KeptHistoryS == 0, "another owner taking the lock ends it");
+    cmd.KeepHistory(30, "modB");
+    kc.Command.LoadDifferentGame();
+    Check(kc.Command.KeptHistoryS == 0, "and so does a different game loading");
+    Check(kc.Cameras.KeptCameras().Count == 0, "and with no history kept there are no kept cameras");
+    cmd.Reserve("modB", System.Reflection.Assembly.GetExecutingAssembly().GetName().Name);
+    cmd.KeepHistory(30, "modB");
+    cmd.ClearReservation("modB");
+    Check(kc.Command.KeptHistoryS == 0, "and its owner's reservation being cleared");
+    Check(OnOtherThread(() => Throws<InvalidOperationException>(() => cmd.SetShownTime(7, null, "modB")))
+        && OnOtherThread(() => Throws<InvalidOperationException>(() => cmd.DrawableAt(7, 1)))
+        && OnOtherThread(() => Throws<InvalidOperationException>(() => cmd.KeepHistory(1, "modB"))), "all three keep to the main thread");
+}
 
 // Site bindings: no default scope, and each unbound feed is logged once.
 var sites = new SiteBindings();

@@ -34,6 +34,7 @@ namespace Kerbcast
         public string Name => "Deferred";
         public bool ForcesNoMsaa => false;
         public bool NeedsPerFrame => false;
+        public bool FinishedImageOnly => false;
         // Near and far local clones. Scaled stays kerbcast's forced Forward; galaxy
         // is never deferred.
         public CameraLayers AppliesToLayers => CameraLayers.Near | CameraLayers.Far;

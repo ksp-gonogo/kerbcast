@@ -215,6 +215,18 @@ namespace Kerbcast
             return false;
         }
 
+        public static Light[] SceneLights()
+        {
+            RefreshScene();
+            return s_sceneLights;
+        }
+
+        public static Projector[] SceneProjectors()
+        {
+            RefreshScene();
+            return s_sceneProjectors;
+        }
+
         /* The scene's lights and projectors, found once a frame for every camera. */
         private static void RefreshScene()
         {

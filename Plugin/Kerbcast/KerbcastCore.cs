@@ -48,9 +48,10 @@ using Debug = UnityEngine.Debug;
 namespace Kerbcast
 {
     /* Flight runs everything. The Space Center runs only the command camera,
-       and only when EnableCommandCamera is on; otherwise it starts nothing. */
+       when EnableCommandCamera is on, and the part cameras kept past their
+       parts, when there are any; with neither it starts nothing. */
     [KSPAddon(KSPAddon.Startup.FlightAndKSC, once: false)]
-    public sealed class KerbcastCore : MonoBehaviour
+    public sealed partial class KerbcastCore : MonoBehaviour
     {
         private const int RingSlots = 4;
         private static readonly string RingDir = ResolveRingDir();
@@ -243,7 +244,7 @@ namespace Kerbcast
             if (_atSpaceCenter)
             {
                 _settings = KerbcastSettings.Load();
-                if (!_settings.EnableCommandCamera)
+                if (!_settings.EnableCommandCamera && !KeptCamerasWait())
                 {
                     _disabled = true;
                     enabled = false;
@@ -266,7 +267,10 @@ namespace Kerbcast
 
             if (_settings == null) _settings = KerbcastSettings.Load();
             _providers = new List<ICameraSourceProvider>();
-            if (_atSpaceCenter)
+            var keptProvider = StartKept();
+            if (_atSpaceCenter && !_settings.EnableCommandCamera)
+                Debug.Log("[Kerbcast] scene start: Space Center, kept part cameras only");
+            else if (_atSpaceCenter)
             {
                 _commandProvider = new CommandCameraProvider(_settings, RingDir, RingSlots, spaceCenter: true, CommandAuthority);
                 _providers.Add(_commandProvider);
@@ -275,7 +279,7 @@ namespace Kerbcast
             else
             {
                 _crewProvider = new CrewProvider(RingDir, RingSlots, _settings.Width, _settings.Height);
-                _providers.Add(new HullcamProvider(_settings, RingDir, RingSlots));
+                _providers.Add(new HullcamProvider(_settings, RingDir, RingSlots) { ReplaceKept = ReplaceKept });
                 _providers.Add(_crewProvider);
                 /* Always present so cameras can be created at runtime; the
                    settings-driven one only when enabled. */
@@ -285,6 +289,8 @@ namespace Kerbcast
                 if (_settings.EnableCommandCamera)
                     Debug.Log("[Kerbcast][CMDCAM] scene start: flight, command camera follows the active craft");
             }
+            /* Last, so a live part's camera has its id first. */
+            _providers.Add(keptProvider);
             StartReservedLock();
             _staggerController = BuildStaggerController(_settings);
             /* Only built when the operator permits background capture at all:
@@ -352,13 +358,17 @@ namespace Kerbcast
                 return;
             }
 
-            /* Its own guard: a network that will not start must not take the rest of Kerbcast down with it. */
+            /* Its own guard: a network that will not start must not take the rest of Kerbcast down with it. Without
+               command cameras here, the saved networks and the requests for them wait for a scene that has them. */
             try
             {
-                _networks = new NetworkStore(RingDir);
-                _networks.Load();
-                _networks.StartCameras();
-                foreach (var r in _carriedNetworkRequests) ApplyCommandRequest(r);
+                if (_commandProvider != null)
+                {
+                    _networks = new NetworkStore(RingDir);
+                    _networks.Load();
+                    _networks.StartCameras();
+                    foreach (var r in _carriedNetworkRequests) ApplyCommandRequest(r);
+                }
             }
             catch (Exception ex)
             {
@@ -368,6 +378,10 @@ namespace Kerbcast
 
             GameEvents.onVesselChange.Add(OnVesselChange);
             GameEvents.onPartDestroyed.Add(OnPartDestroyed);
+            GameEvents.onPartWillDie.Add(OnPartWillDie);
+            GameEvents.onPartExplode.Add(OnPartExplode);
+            GameEvents.onPartDie.Add(OnPartDied);
+            GameEvents.onVesselSwitching.Add(OnVesselSwitching);
             GameEvents.onVesselWasModified.Add(OnVesselWasModified);
             GameEvents.onVesselCrewWasModified.Add(OnVesselCrewWasModified);
             /* Mission-time discontinuities: a scene load or a quickload makes
@@ -420,6 +434,7 @@ namespace Kerbcast
             // onPartDestroyed + the LateUpdate !IsAlive sweep. See VesselChangePolicy.
             bool goingEva = v != null && v.isEVA;
             RebuildCameraList(v, VesselChangePolicy.DisposeMissingOnVesselChange(goingEva));
+            _lostCraft = 0;
         }
 
         // GameEvents.onPartDestroyed fires when a Part's GameObject is
@@ -440,6 +455,7 @@ namespace Kerbcast
                 if (cam.OwnsPart(part))
                 {
                     if (affected == null) affected = cam.Vessel;
+                    if (KeepPastPart(cam, partSurvived: false)) continue;
                     Debug.Log($"[Kerbcast] part destroyed — disposing cam={cam.FlightId} ({part.name}){(_teardown.LostCameraDisposal == CameraDisposal.Destroyed ? "" : " during scene unload, normal teardown")}");
                     _cameras.RemoveAt(i);
                     DisposeLost(cam);
@@ -512,6 +528,7 @@ namespace Kerbcast
         private void OnGameSceneLoadRequested(GameScenes scene)
         {
             CaptureEpoch.Game.Bump();
+            CloseKept();
             _teardown.OnSceneLoadRequested();
             EndSceneLock();
             CommandAuthority.WorldModel.Close();
@@ -588,7 +605,7 @@ namespace Kerbcast
                     /* A command camera follows whichever craft is
                        active, so a pilot switch keeps it like a live kerbal. */
                     bool keep = (cam is KerbalFaceCamera || IsCommandCamera(cam)) && cam.IsAlive;
-                    if (keep) continue;
+                    if (keep || StaysOnSwitch(cam, vessel)) continue;
                     cam.Dispose();
                     _cameras.RemoveAt(i);
                 }
@@ -790,7 +807,7 @@ namespace Kerbcast
             PollPlayerRelease();
             var r = LockReservationStore.Reservation;
             if (!r.Held || !LockReservationStore.AssemblyLoaded(r.Assembly)) return;
-            KerbcastControl.TakeLockCore(r.Owner, Api.LockOptions.WorldModelRequired, r.SilentText);
+            KerbcastControl.TakeLockCore(r.Owner, r.StartOptions, r.SilentText);
             _reservedHeartbeatPending = true;
             _reservedWatch.Watch(r.Owner, CommandAuthority.Lock);
             Debug.Log($"[Kerbcast][CMDCAM] scene starts locked for {r.Owner} (reserved)");
@@ -1015,6 +1032,8 @@ namespace Kerbcast
             MaybeApplyCommandRequests();
             _networks?.Tick(this);
             DropLostVantages();
+            TendKept();
+            TendGround();
             RetryPendingCommandCamera();
             PollCommandRigs();
 
@@ -1039,8 +1058,9 @@ namespace Kerbcast
             for (int i = _cameras.Count - 1; i >= 0; i--)
             {
                 var cam = _cameras[i];
-                if (!cam.IsAlive)
+                if (PartGone(cam))
                 {
+                    if (KeepPastPart(cam, partSurvived: false)) continue;
                     Debug.LogWarning($"[Kerbcast] defensive sweep: cam={cam.FlightId} has null part/vessel, disposing (missed destruction event?)");
                     _cameras.RemoveAt(i);
                     DisposeLost(cam);
@@ -1214,6 +1234,7 @@ namespace Kerbcast
                 _cameras.RemoveAt(i);
                 try { cam.DisposeDestroyed(); }
                 catch (Exception dex) { Debug.LogError($"[Kerbcast] cam={cam.FlightId} quarantine dispose threw: {dex}"); }
+                _kept.Drop(cam.FlightId);
             }
             double capMs = (System.Diagnostics.Stopwatch.GetTimestamp() - capStart) * _msPerTick;
             _kerbcastFrameMs = _kerbcastFrameMs <= 0.0 ? capMs : _kerbcastFrameMs * 0.8 + capMs * 0.2;
@@ -1642,6 +1663,7 @@ namespace Kerbcast
                     // converges), never re-adopting a control-block-applied change.
                     sb.Append($"      \"trackMode\": {kc.GetTrackMode()},\n");
                     if (kc.Rig is CommandCameraRig gr) AppendCommandFields(sb, gr);
+                    sb.Append(PartEndStatus.Json(kc.PartEndUt, kc.PartDestroyed));
                     sb.Append($"      \"trackReportSeq\": {kc.TrackReportSeq}\n");
                     sb.Append(i == streaming.Count - 1 ? "    }\n" : "    },\n");
                 }
@@ -2001,6 +2023,10 @@ namespace Kerbcast
          *   readbackIssueMs   issuing one readback (the request and the frame's bookkeeping), per captured frame
          *   galaxySkipsPerS   captures whose galaxy layer was cleared rather than rendered because the game had faded
          *                     the sky to black, summed over cameras, per second since the previous write
+         *   pastScaledBeginMs, pastScaledEndMs
+         *                     centring scaled space on a recorded lens and putting it back, per frame showing a recorded instant
+         *   pastLayersBeginMs, pastLayersEndMs
+         *                     readying that frame's own near and far cameras, lights and shadow settings, and putting back
          */
         private static void AppendCosts(System.Text.StringBuilder sb, System.Globalization.CultureInfo ci)
         {
@@ -2031,6 +2057,10 @@ namespace Kerbcast
             AppendCost(sb, "readbackIssueMs", "Ms", Telemetry.ReadbackIssue.TakeInterval(), ci, perFrame: true);
             double galaxySkipsPerS = Telemetry.GalaxySkips.TakeInterval(Telemetry.GalaxySkipsTotal, Time.realtimeSinceStartup);
             sb.Append($"      \"galaxySkipsPerS\": {galaxySkipsPerS.ToString("F1", ci)},\n");
+            AppendCost(sb, "pastScaledBeginMs", "Ms", Telemetry.PastScaledBegin.TakeInterval(), ci, perFrame: true);
+            AppendCost(sb, "pastScaledEndMs", "Ms", Telemetry.PastScaledEnd.TakeInterval(), ci, perFrame: true);
+            AppendCost(sb, "pastLayersBeginMs", "Ms", Telemetry.PastLayersBegin.TakeInterval(), ci, perFrame: true);
+            AppendCost(sb, "pastLayersEndMs", "Ms", Telemetry.PastLayersEnd.TakeInterval(), ci, perFrame: true);
             AppendCost(sb, "saveMs", "Ms", Telemetry.Save.TakeInterval(), ci);
             AppendCost(sb, "loadMs", "Ms", Telemetry.Load.TakeInterval(), ci, lastField: true);
             sb.Append("    }\n");
@@ -2222,6 +2252,10 @@ namespace Kerbcast
 
             GameEvents.onVesselChange.Remove(OnVesselChange);
             GameEvents.onPartDestroyed.Remove(OnPartDestroyed);
+            GameEvents.onPartWillDie.Remove(OnPartWillDie);
+            GameEvents.onPartExplode.Remove(OnPartExplode);
+            GameEvents.onPartDie.Remove(OnPartDied);
+            GameEvents.onVesselSwitching.Remove(OnVesselSwitching);
             GameEvents.onVesselWasModified.Remove(OnVesselWasModified);
             GameEvents.onVesselCrewWasModified.Remove(OnVesselCrewWasModified);
             GameEvents.onGameSceneLoadRequested.Remove(OnGameSceneLoadRequested);
@@ -2230,6 +2264,8 @@ namespace Kerbcast
             CameraTeardown.DisposeEach(_cameras, cam => cam.Dispose(),
                 (cam, ex) => Debug.LogWarning($"[Kerbcast] camera {cam.FlightId} teardown threw on scene exit: {ex}"));
             _cameras.Clear();
+            _pastGrounds.Dispose();
+            DropSites();
             /* Deliberately NOT stopping the sidecar: KerbcastSidecarHost owns
                the process for the whole KSP session. The ring-file deletions
                above are all the sidecar needs to drain its camera list. */

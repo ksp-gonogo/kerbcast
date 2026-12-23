@@ -68,6 +68,7 @@ namespace Kerbcast.Api
                 case ApiFeature.GroundStations:
                 case ApiFeature.LineOfSight:
                 case ApiFeature.VantageResolution:
+                case ApiFeature.ShownTime:
                     return true;
                 default:
                     return false;

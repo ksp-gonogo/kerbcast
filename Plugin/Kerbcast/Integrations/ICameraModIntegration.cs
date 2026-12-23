@@ -26,9 +26,11 @@ namespace Kerbcast
         public readonly float Mach;
         public readonly float DynamicPressureKpa;
         public readonly double Altitude;
+        /* The Sun in the scaled layer's own space, for a camera that draws it away from where it is now; null to read the game. */
+        public readonly Vector3? ScaledSun;
 
         public IntegrationFrameState(Vessel vessel, CameraLayers layer, float deltaTime,
-            float mach, float dynamicPressureKpa, double altitude)
+            float mach, float dynamicPressureKpa, double altitude, Vector3? scaledSun = null)
         {
             Vessel = vessel;
             Layer = layer;
@@ -36,6 +38,7 @@ namespace Kerbcast
             Mach = mach;
             DynamicPressureKpa = dynamicPressureKpa;
             Altitude = altitude;
+            ScaledSun = scaledSun;
         }
     }
 
@@ -57,6 +60,9 @@ namespace Kerbcast
         // True if this integration must run work every frame (live-state
         // effects); false for apply-once-at-setup integrations.
         bool NeedsPerFrame { get; }
+
+        /* True when the mod works on the finished image alone and draws nothing of the scene, so it may run on a frame that shows none of it. */
+        bool FinishedImageOnly { get; }
 
         // The layers this integration attaches to (the host skips others).
         CameraLayers AppliesToLayers { get; }

@@ -31,6 +31,7 @@
 // it composites against the near depth (correct occlusion). See Fx/.
 
 using System;
+using Kerbcast.Api;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -78,7 +79,7 @@ namespace Kerbcast
         void Dispose();
     }
 
-    internal sealed class KerbcastCamera : ICamera
+    internal sealed partial class KerbcastCamera : ICamera
     {
         public uint FlightId { get; }
 
@@ -104,6 +105,7 @@ namespace Kerbcast
 
         private double LocalFarNow()
         {
+            if (_nearCam == null && IsKept) return KeptLocalFar();
             double near = _nearCam != null ? _nearCam.farClipPlane : 0;
             double far = _farCam != null && !RigSkipFar ? _farCam.farClipPlane : 0;
             return Math.Max(near, far);
@@ -183,21 +185,28 @@ namespace Kerbcast
 
         /* A blanked feed streams black, never the scene and never a frozen
            frame. The plain blit keeps any filter or test pattern off it. */
-        private void PublishBlack()
+        private void PublishBlack() => PublishBlack(_anchors.BuildBlank(this));
+
+        private void PublishBlack(FrameMeta meta)
         {
             if (_telemetry) _phaseTimings.BeginFrame();
             try
             {
-                var prev = RenderTexture.active;
-                RenderTexture.active = _capture.CaptureRt;
-                GL.Clear(true, true, Color.black);
-                RenderTexture.active = prev;
-                _capture.Publish(KerbcastCore.FrameClockMs, s_plainBlit, _anchors.BuildBlank(this));
+                ClearCapture();
+                _capture.Publish(KerbcastCore.FrameClockMs, s_plainBlit, meta);
             }
             catch (Exception ex)
             {
                 LogRateLimited($"blank frame threw: {ex.GetType().Name}: {ex.Message}");
             }
+        }
+
+        private void ClearCapture()
+        {
+            var prev = RenderTexture.active;
+            RenderTexture.active = _capture.CaptureRt;
+            GL.Clear(true, true, Color.black);
+            RenderTexture.active = prev;
         }
 
         private static readonly Action<RenderTexture, RenderTexture> s_plainBlit = (src, dst) => Graphics.Blit(src, dst);
@@ -233,7 +242,7 @@ namespace Kerbcast
         private readonly string _manifestExtraFields;
         /* Placement + identity + optional zoom/pan capabilities, decoupled from
            MuMechModuleHullCamera. Every former Hullcam read now goes through this. */
-        public ICameraMountSource Mount { get; }
+        public ICameraMountSource Mount { get; private set; }
         /* Promoted for ICamera: core no longer reaches through Mount directly. */
         public bool OwnsPart(Part part) => Mount.OwnsPart(part);
         public Vessel Vessel => Mount.Vessel;
@@ -270,7 +279,7 @@ namespace Kerbcast
            target solve, rate integration, slew and clamp, reading the rate
            config + resolved joint through the IPanCapability contract so it
            stays source-agnostic. */
-        private readonly IPanCapability _pan;
+        private IPanCapability _pan;
         public bool SupportsPan => _pan != null;
         public float PanYawMin => _pan != null ? _pan.YawMin : 0f;
         public float PanYawMax => _pan != null ? _pan.YawMax : 0f;
@@ -420,7 +429,8 @@ namespace Kerbcast
             => _pacing.Overdue(now, effectiveFps);
         public void MarkCaptureGranted(float now, float effectiveFps)
             => _pacing.MarkGranted(now, effectiveFps);
-        public bool ReadyToCapture => _capture == null || _capture.CanIssue;
+        /* A camera holding its picture still sends nothing, so it takes no permit from one that would. */
+        public bool ReadyToCapture => (_capture == null || _capture.CanIssue) && NextShown().Step != ShownStep.Hold;
         public double LastCaptureUt => _capture != null ? _capture.LastPublishedUt : double.NaN;
         public CaptureCounters Counters { get; } = new CaptureCounters();
 
@@ -445,6 +455,7 @@ namespace Kerbcast
         private static readonly int _fadeAltitudeId = Shader.PropertyToID("_FadeAltitude");
 
         private int _consecutiveErrors;
+        private readonly PastFailures _pastFailures = new PastFailures();
 
         // Per-phase render-timing accumulator (last / EMA / rolling-max per
         // phase). Populated only when KerbcastSettings.EnableTelemetry is true;
@@ -560,6 +571,11 @@ namespace Kerbcast
             // mount snapshots them off its part; WriteDestroyedManifest (called
             // from Dispose during part destruction) reads these cached values so
             // it never touches a dying part.
+            var part = mount.OwningPart;
+            _partFlightId = part != null ? part.flightID : 0;
+            _partPid = part != null ? part.persistentId : 0;
+            NoteIds();
+            if (mount is KeptMountSource kept) NoteKept(kept);
             _cachedPartName = mount.PartName;
             _cachedPartTitle = mount.PartTitle;
             _cachedCameraName = mount.CameraName; // mount guarantees non-empty (empty -> PartTitle)
@@ -584,9 +600,11 @@ namespace Kerbcast
             // PhaseTimings sink stay owned here; the tail invokes them so a
             // readback error and a render error share one rate-limit counter and
             // one telemetry object.
-            _capture = new CaptureCore(_ring, _phaseTimings, LogRateLimited, () => _consecutiveErrors = 0, LiveLightTimeNow, Counters);
+            _capture = new CaptureCore(_ring, _phaseTimings, LogRateLimited, () => _consecutiveErrors = 0, LiveLightTimeNow, Counters, PresentRefused);
 
             _capture.BuildTargets(renderWidth, renderHeight);
+            /* A kept camera has nothing to draw until it is given an instant (BuildKeptLayers). */
+            if (IsKept) return;
             /* The lens is fixed to its joint as the part was modelled, at rest. */
             _pan?.ToRest();
             try { SetCameras(); }
@@ -1028,6 +1046,7 @@ namespace Kerbcast
             nearGo.transform.parent = nearParent;
             nearGo.transform.localPosition = nearLocalPos;
             nearGo.transform.localRotation = _baseRotation;
+            NoteNeutralPose(nearGo.transform);
             /* Handedness probe. A mirrored image cannot come from our blit chain
                (every flip we apply is vertical) nor from LookRotation, so the
                remaining source is a NEGATIVE-DETERMINANT parent chain — what KSP
@@ -1098,6 +1117,7 @@ namespace Kerbcast
             var scaledRot = scaledGo.AddComponent<LayerCamRotator>();
             scaledRot.NearCamera = _nearCam;
             scaledRot.UseScaledSpace = true;
+            _scaledRot = scaledRot;
             scaledGo.AddComponent<CanvasHack>();
 
             // Galaxy layer — skybox + distant celestials.
@@ -1137,6 +1157,7 @@ namespace Kerbcast
             var galaxyRot = galaxyGo.AddComponent<LayerCamRotator>();
             galaxyRot.NearCamera = _nearCam;
             galaxyRot.UseScaledSpace = false;
+            _galaxyRot = galaxyRot;
             galaxyGo.AddComponent<CanvasHack>();
 
             /* Spike: far-local layer, cloned from KSP's "Camera 01". Renders
@@ -1273,6 +1294,13 @@ namespace Kerbcast
         // Mirrors BuildFxFrameState's quantities so FX and integrations agree.
         private IntegrationFrameState BuildIntegrationFrameState(CameraLayers layer)
         {
+            /* A recorded instant has no re-entry glow yet, in air or out: it is told of no speed through any. */
+            if (Picture.ShowsPast)
+            {
+                var sun = PastLight.SunCentre;
+                Vector3 sunAt = ScaledSpace.LocalToScaledSpace(new Vector3d(sun.X, sun.Y, sun.Z));
+                return new IntegrationFrameState(null, layer, Time.deltaTime, 0f, 0f, Picture.PastAltitudeM, sunAt);
+            }
             var v = Mount.Vessel;
             float mach = v != null ? (float)v.mach : 0f;
             float q = v != null ? (float)v.dynamicPressurekPa : 0f;
@@ -1533,6 +1561,7 @@ namespace Kerbcast
         /// anti-loop guard). Only acted on for a pan+zoom camera.</summary>
         public void SetTrackMode(int mode)
         {
+            if (IsKept) return;
             _trackMode = mode;
             if (mode == TrackAim.ModeNone) _trackHasHeld = false; // fresh next session
             // Route through the pinned policy (identity): the DOWN path must never
@@ -1548,6 +1577,7 @@ namespace Kerbcast
         /// once. Only acted on for a pan+zoom camera.</summary>
         public void RequestTrackMode(int mode)
         {
+            if (IsKept) return;
             _trackMode = mode;
             if (mode == TrackAim.ModeNone) _trackHasHeld = false; // fresh next session
             _trackReportSeq = TrackAim.ReportSeqAfterKosSet(_trackReportSeq);
@@ -1936,6 +1966,7 @@ namespace Kerbcast
                     + $"  \"lifecycle\": \"{lifecycle}\",\n"
                     + $"  \"kind\": \"{_manifestKind}\",\n"
                     + $"  \"flight_id\": {FlightId},\n"
+                    + (_partFlightId != 0 ? $"  \"part_flight_id\": {_partFlightId},\n" : "")
                     + $"  \"part_name\": \"{EscapeJson(_cachedPartName)}\",\n"
                     + $"  \"part_title\": \"{EscapeJson(_cachedPartTitle)}\",\n"
                     + $"  \"camera_name\": \"{EscapeJson(_cachedCameraName)}\",\n"
@@ -1989,6 +2020,7 @@ namespace Kerbcast
             // accumulator.
             _telemetry = KerbcastSettings.EnableTelemetry;
             _capture.BeginTick(_telemetry);
+            NoteIds();
 
             // Control-file poll every frame (~60Hz at 60fps). PollControlFile
             // reads the (tiny, tmpfs-backed) file and compares its contents, so
@@ -2136,6 +2168,8 @@ namespace Kerbcast
                 }
             }
 
+            LightHistoryHost.RecordAim(FlightId, this, _panYawCurrent, _panPitchCurrent, Fov);
+
             // Subscriber-aware skip: when no peer is subscribed, skip all
             // rendering work — no camera.Render() calls, no readback, no
             // ring writes, no encoder work downstream. Pending in-flight
@@ -2160,6 +2194,33 @@ namespace Kerbcast
             // frame; only the render + readback issue below is paced.
             if (!mayIssueReadback) return;
 
+            var shown = NextShown();
+            if (IsKept && KeptShowsNothing(shown)) return;
+            switch (shown.Step)
+            {
+                case ShownStep.Hold:
+                    return;
+                case ShownStep.Withhold:
+                    PublishUndrawn(shown, UndrawnReason.Withheld);
+                    return;
+                case ShownStep.Draw:
+                    var undrawn = UndrawnReason.Unknown;
+                    bool published = false;
+                    try
+                    {
+                        undrawn = BeginPast(shown.Ut);
+                        if (undrawn == UndrawnReason.None) published = RenderFrame(shown);
+                    }
+                    catch (Exception ex)
+                    {
+                        LogPastFailure($"placing a recorded instant threw: {ex.GetType().Name}: {ex.Message}");
+                    }
+                    finally { EndPast(); }
+                    undrawn = PastFailures.Undrawn(undrawn, published);
+                    if (undrawn != UndrawnReason.None) PublishUndrawn(shown, undrawn);
+                    return;
+            }
+
             /* A rig places, zooms and clips the layers just before they render,
                so floating-origin and frame shifts since last tick are picked up. */
             if (Rig != null)
@@ -2180,18 +2241,26 @@ namespace Kerbcast
                     return;
                 }
             }
+            RenderFrame(shown);
+        }
+
+        /* Renders every layer from where the camera stands and publishes the frame. False when nothing was published. */
+        private bool RenderFrame(ShownFrame shown)
+        {
+            bool past = shown.FromRecord;
             try
             {
                 if (Picture.Prepare() == RigFrame.Blank)
                 {
-                    PublishBlack();
-                    return;
+                    if (past) PublishUndrawn(shown, UndrawnReason.Unknown);
+                    else PublishBlack();
+                    return true;
                 }
             }
             catch (Exception ex)
             {
-                LogRateLimited($"picture prepare threw: {ex.GetType().Name}: {ex.Message}");
-                return;
+                LogRenderFailure(past, $"picture prepare threw: {ex.GetType().Name}: {ex.Message}");
+                return false;
             }
 
             // Zero this frame's per-phase Last values before recording, so a
@@ -2200,8 +2269,12 @@ namespace Kerbcast
             // adaptive layer shedding). EMA / rolling-max are preserved.
             if (_telemetry) _phaseTimings.BeginFrame();
 
+            bool published = false;
             try
             {
+                /* What the target still holds may be the present, and no layer that would cover it all need be on. */
+                if (past) ClearCapture();
+
                 // Manual render sequence: galaxy → scaled → far → near.
                 // Cameras are permanently disabled (enabled=false) so
                 // Unity's auto-render never fires them; we drive each
@@ -2224,7 +2297,7 @@ namespace Kerbcast
                     /* By day in an atmosphere KSP tints the galaxy cube black, and a
                        black cube over a black clear is the clear: clearing gives the
                        same frame without a camera render (see GalaxyBlackout). */
-                    var tint = Rig?.GalaxyTint();
+                    var tint = past ? PastGalaxyTint() : Rig?.GalaxyTint();
                     if (KerbcastSettings.EnableGalaxySkip
                         && (_integrationHost == null || !_integrationHost.Touches(CameraLayers.Galaxy))
                         && GalaxySky.CanClear(_galaxyCam, tint))
@@ -2281,7 +2354,12 @@ namespace Kerbcast
                         float fade = r.material.HasProperty(_fadeAltitudeId)
                             ? r.material.GetFloat(_fadeAltitudeId)
                             : 1f;
-                        if (!wasEnabled || fade < 1f)
+                        if (past && r == _coveredSphere)
+                        {
+                            _faderOverrides.Add(new FaderState { Renderer = r, WasEnabled = wasEnabled, OriginalFade = fade });
+                            r.enabled = false;
+                        }
+                        else if (!wasEnabled || fade < 1f)
                         {
                             _faderOverrides.Add(new FaderState { Renderer = r, WasEnabled = wasEnabled, OriginalFade = fade });
                             if (!wasEnabled) r.enabled = true;
@@ -2299,6 +2377,7 @@ namespace Kerbcast
                                 $"scaledSunLight={(ssl == null ? "null" : $"enabled={ssl.enabled} intensity={ssl.intensity} color={ssl.color} cullingMask={ssl.cullingMask}")}");
                         }
                         Picture.BeforeScaledLayer();
+                        if (past) _scaledRot.Follow();
                         _integrationHost?.PerFrame(_scaledCam, CameraLayers.Scaled, BuildIntegrationFrameState(CameraLayers.Scaled));
                         RenderScaledWithRig();
                         if (_firstRender)
@@ -2336,36 +2415,40 @@ namespace Kerbcast
                 /* The picture's local-layer changes are undone whatever throws in between. */
                 try
                 {
-                    Picture.BeforeLocalLayers();
-                    if (_farCam != null && (_layers & CameraLayers.Far) != 0 && !RigSkipFar)
+                    if (past) RenderPastLocal();
+                    else
                     {
-                        long farStart = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-                        _integrationHost?.PerFrame(_farCam, CameraLayers.Far, BuildIntegrationFrameState(CameraLayers.Far));
-                        _farCam.Render();
-                        if (_telemetry)
-                            _phaseTimings.Record(RenderPhase.Far,
-                                (System.Diagnostics.Stopwatch.GetTimestamp() - farStart) * _msPerTick);
+                        Picture.BeforeLocalLayers();
+                        if (_farCam != null && (_layers & CameraLayers.Far) != 0 && !RigSkipFar)
+                        {
+                            long farStart = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                            _integrationHost?.PerFrame(_farCam, CameraLayers.Far, BuildIntegrationFrameState(CameraLayers.Far));
+                            _farCam.Render();
+                            if (_telemetry)
+                                _phaseTimings.Record(RenderPhase.Far,
+                                    (System.Diagnostics.Stopwatch.GetTimestamp() - farStart) * _msPerTick);
+                        }
+
+                        Rig?.RenderBetweenFarAndNear(this);
+
+                        if (_nearCam != null && (_layers & CameraLayers.Near) != 0)
+                        {
+                            // FX effects update materials and (re)attach their command
+                            // buffers before the render; the near render then executes
+                            // those CBs (e.g. the core sheath at AfterForwardAlpha).
+                            // Time the FX build + render + near render together (the
+                            // task's "near Render() (+ FX)" phase).
+                            long t0 = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                            _integrationHost?.PerFrame(_nearCam, CameraLayers.Near, BuildIntegrationFrameState(CameraLayers.Near));
+                            _fxHost?.Render(BuildFxFrameState());
+                            _nearCam.Render();
+                            if (_telemetry)
+                                _phaseTimings.Record(RenderPhase.Near,
+                                    (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * _msPerTick);
+                        }
+
+                        Rig?.AfterLayersRender(this);
                     }
-
-                    Rig?.RenderBetweenFarAndNear(this);
-
-                    if (_nearCam != null && (_layers & CameraLayers.Near) != 0)
-                    {
-                        // FX effects update materials and (re)attach their command
-                        // buffers before the render; the near render then executes
-                        // those CBs (e.g. the core sheath at AfterForwardAlpha).
-                        // Time the FX build + render + near render together (the
-                        // task's "near Render() (+ FX)" phase).
-                        long t0 = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-                        _integrationHost?.PerFrame(_nearCam, CameraLayers.Near, BuildIntegrationFrameState(CameraLayers.Near));
-                        _fxHost?.Render(BuildFxFrameState());
-                        _nearCam.Render();
-                        if (_telemetry)
-                            _phaseTimings.Record(RenderPhase.Near,
-                                (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * _msPerTick);
-                    }
-
-                    Rig?.AfterLayersRender(this);
                 }
                 finally
                 {
@@ -2385,8 +2468,13 @@ namespace Kerbcast
                 // reuses the exact streaming path.
                 double captureTsMs = KerbcastCore.FrameClockMs;
                 var rt = _capture.CaptureRt;
-                var meta = _anchors.Build(this, rt != null ? rt.width : 0, rt != null ? rt.height : 0);
+                var meta = past
+                    ? _anchors.BuildShown(this, _nearCam.fieldOfView, shown.Ut, CommandCameraMath.LiveLightTimeS(LightTime.LightSpeed, Picture.OwnReachM), ShownMeta(shown, UndrawnReason.None))
+                    : _anchors.Build(this, rt != null ? rt.width : 0, rt != null ? rt.height : 0, Rig == null ? ShownMeta(shown, UndrawnReason.None) : (FrameShown?)null);
+                meta.ShowsPresent = !past && Rig == null;
                 _capture.Publish(captureTsMs, _captureBlit, meta);
+                published = true;
+                NoteSent(shown);
             }
             catch (Exception ex)
             {
@@ -2395,8 +2483,22 @@ namespace Kerbcast
                 // render never loses Scatterer's sun-light shadow buffers. No-op
                 // if the normal path already restored (the saved list is cleared).
                 ScaledSunLightHelper.RestoreCompositeShadowsBuffer();
-                LogRateLimited($"capture pipeline threw: {ex.GetType().Name}: {ex.Message}");
+                LogRenderFailure(past, $"capture pipeline threw: {ex.GetType().Name}: {ex.Message}");
             }
+            return published;
+        }
+
+        private void LogRenderFailure(bool past, string message)
+        {
+            if (past) LogPastFailure(message);
+            else LogRateLimited(message);
+        }
+
+        /* At most once every PastFailures.LogEveryS: a failed recorded instant sends a black frame, which ends the streak LogRateLimited paces by. */
+        private void LogPastFailure(string message)
+        {
+            if (!_pastFailures.Due(Time.realtimeSinceStartup, out int unlogged)) return;
+            Debug.Log($"[Kerbcast] cam={FlightId} {message}" + (unlogged > 0 ? $" ({unlogged} more since the last logged)" : ""));
         }
 
         private void LogRateLimited(string message)
@@ -2437,6 +2539,7 @@ namespace Kerbcast
             // is also a caller). Second call is a no-op.
             if (_disposed) return;
             _disposed = true;
+            LightHistoryHost.EndAim(FlightId, this);
 
             /* The files go whatever the teardown before them throws. A ring left
                behind keeps a camera that is gone listed to every viewer, and is
@@ -2459,6 +2562,22 @@ namespace Kerbcast
                 WriteDestroyedManifest();
             }
 
+            DropFilter();
+            Rig?.Dispose();
+            Rig = null;
+            DropPastLayers();
+            Picture.Dispose();
+            DropCameras();
+            // Release the capture tail's pooled render-target sets (its current
+            // capture/readback pair are members of one of these, so this covers
+            // them). Safe here because the camera is being torn down — no further
+            // readbacks will be issued. The ring is owned here, disposed in ReleaseRingFiles.
+            _capture?.Dispose();
+            (Mount as KeptMountSource)?.Dispose();
+        }
+
+        private void DropFilter()
+        {
             if (_cameraFilter != null)
             {
                 try { _cameraFilter.Deactivate(); }
@@ -2466,11 +2585,12 @@ namespace Kerbcast
                 _cameraFilter = null;
             }
             _filterBlit.DestroyMaterial();
+        }
+
+        private void DropCameras()
+        {
             // Tear down FX effects (detach their CBs, release materials) before
             // destroying the camera they're attached to.
-            Rig?.Dispose();
-            Rig = null;
-            Picture.Dispose();
             _fxHost?.Dispose();
             _fxHost = null;
             // Detach visual-mod integrations before destroying the cameras: this
@@ -2491,11 +2611,6 @@ namespace Kerbcast
             if (_scaledCam != null) UnityEngine.Object.Destroy(_scaledCam.gameObject);
             if (_galaxyCam != null) UnityEngine.Object.Destroy(_galaxyCam.gameObject);
             if (_farCam != null) UnityEngine.Object.Destroy(_farCam.gameObject);
-            // Release the capture tail's pooled render-target sets (its current
-            // capture/readback pair are members of one of these, so this covers
-            // them). Safe here because the camera is being torn down — no further
-            // readbacks will be issued. The ring is owned here, disposed in ReleaseRingFiles.
-            _capture?.Dispose();
         }
 
         private void ReleaseRingFiles(bool partDestroyed)
@@ -2543,11 +2658,67 @@ namespace Kerbcast
         public Camera NearCamera { get; set; }
         public bool UseScaledSpace { get; set; }
 
+        private bool _posed;
+        private Vector3d _eye;
+        private Quaternion _look;
+        private FlareLayer _flare;
+        private bool _flareSeen, _flareOn;
+        /* Whether the last render showed the Sun's glare, for the hold a recorded instant's glare has near its limit. */
+        private bool _glare = true;
+
+        /*
+         * Stands this layer's lens at world place `eye`, looking along
+         * `look`, until Unpose, wherever the near camera is: a recorded
+         * instant is not drawn from it. The place is scaled as doubles.
+         */
+        public void Pose(DVec3 eye, Quaternion look)
+        {
+            _posed = true;
+            _eye = new Vector3d(eye.X, eye.Y, eye.Z);
+            _look = look;
+            Follow();
+        }
+
+        /* Back to the near camera, at once: culling reads this layer's place before OnPreRender sets it. */
+        public void Unpose()
+        {
+            _posed = false;
+            if (NearCamera != null) Follow();
+        }
+
+        private Vector3d Eye => _posed ? _eye : (Vector3d)NearCamera.transform.position;
+
+        /* Puts this layer's camera where its lens stands in scaled space as that is centred now. */
+        public void Follow()
+        {
+            if (UseScaledSpace) transform.position = ScaledSpace.LocalToScaledSpace(Eye);
+            transform.rotation = _posed ? _look : NearCamera.transform.rotation;
+        }
+
         /* The Sun's flare is placed before culling reads it, where the lens will stand once OnPreRender poses it. */
         private void OnPreCull()
         {
             if (!UseScaledSpace || NearCamera == null || NearCamera.transform == null) return;
-            SunFlareForLens.Begin(ScaledSpace.LocalToScaledSpace(NearCamera.transform.position), NearCamera.transform.forward, NearCamera.transform.position);
+            _glare = SunFlareForLens.Begin(ScaledSpace.LocalToScaledSpace(Eye), _posed ? _look * Vector3.forward : NearCamera.transform.forward, Eye, _glare);
+            ShowFlares(_glare);
+        }
+
+        /*
+         * This layer's own FlareLayer, on as copied from the game's camera
+         * unless SunFlareForLens.Begin says the render shows no glare. Unity draws every flare in
+         * every camera with a FlareLayer and reads a flare's brightness once a
+         * frame, so a camera's own FlareLayer is the only switch that acts on
+         * one render without touching what the game's view draws.
+         */
+        private void ShowFlares(bool on)
+        {
+            if (!_flareSeen)
+            {
+                _flareSeen = true;
+                _flare = GetComponent<FlareLayer>();
+                _flareOn = _flare != null && _flare.enabled;
+            }
+            if (_flare != null && _flareOn) _flare.enabled = on;
         }
 
         private void OnPostRender()
@@ -2563,11 +2734,7 @@ namespace Kerbcast
         private void OnPreRender()
         {
             if (NearCamera == null || NearCamera.transform == null) return;
-            if (UseScaledSpace)
-            {
-                transform.position = ScaledSpace.LocalToScaledSpace(NearCamera.transform.position);
-            }
-            transform.rotation = NearCamera.transform.rotation;
+            Follow();
         }
     }
 

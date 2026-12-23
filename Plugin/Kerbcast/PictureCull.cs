@@ -146,7 +146,7 @@ namespace Kerbcast
             foreach (var s in t.Spheres) bodyBound = Math.Max(bodyBound, ring.BodySpeedBound(s.Body, frame));
             /* About the lens's body the craft is solved and drawn carried round with it. */
             var spin = ring.SpinOf(lensBody);
-            double horizon = ring.HorizonS;
+            double horizon = ring.LightHorizonS;
             /* NaN where the lens's body is not placed, which leaves the span the whole horizon. */
             double lensDistance = TryBody(bodies, lensBody, out var lensCentre) ? (view.Eye - lensCentre).Magnitude + spreadM : double.NaN;
             double lightSpeed = ring.MaxSpeedAbout(t, frame, spin, horizon, lensDistance, c);

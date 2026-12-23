@@ -12,12 +12,19 @@ namespace Kerbcast
      *
      * A save holds the horizon back from its UT, and less when that is over
      * the size cap: the oldest instant kept is raised a tenth of the span at a
-     * time, by the size each floor would write, until it fits, and the ring is
+     * time, by the size each floor would write, until it fits, then lowered
+     * again as far as it still does, and the ring is
      * written once. When even the highest floor is over the cap, the save
      * keeps as many tracks as fit, the bodies first, then craft still flying,
      * then those that have ended, the smallest first within each. A load replaces the ring with the save's history and drops
      * anything after the load UT; anything it cannot trust leaves the ring
      * empty instead. Pure, so the format is tested headless.
+     *
+     * How the parts looked, which engines ran and where the cameras pointed
+     * follow the tracks as tagged sections. A version that knows only the
+     * tracks stops reading before them, and one that meets a tag it does not
+     * know skips it, so the format number stays and saves move both ways
+     * between versions.
      */
     internal sealed partial class LightHistory
     {
@@ -31,12 +38,33 @@ namespace Kerbcast
         private const int CompositionHeaderBytes = 8 + 3 * 4 + 1;
         private const int PartFixedBytes = 4 + 8 * 4;
         private const int SavedEventBytes = 8 + 1 + 4;
+        /* "STAT" and "AIMS" as the bytes of the file. */
+        private const uint StatesTag = 0x54415453;
+        private const uint AimsTag = 0x534D4941;
+        private const int SectionHeaderBytes = 4 + 4;
+        private const int SectionsBytes = 2 * (SectionHeaderBytes + 4);
+        private const int SavedStatesHeaderBytes = 8 + 4;
+        private const int SavedStateBytes = 4 + 1 + 1 + 4;
+        private const int SavedStateCornerBytes = 8 + 4;
+        private const int SavedAimBytes = 4 + 4;
+        private const int SavedAimCornerBytes = 8 + 3 * 4;
         /* A body index past this is damage, not a body, while the bodies are not yet known. */
         private const int MaxBodyIndex = 4096;
 
         /* The UT of the save the ring was loaded from, until the ring next takes
            a sample; while set, the ring turning on keeps it. */
         public double? RestoredUt { get; private set; }
+
+        /*
+         * Whether the save's history is kept whole, past the horizon, until
+         * the host says how much it wants kept again (ReleaseRestored). The
+         * save held what an earlier session asked for, which this one may not
+         * have asked for yet.
+         */
+        public bool HoldingRestored { get; private set; }
+
+        /* Why the last load kept the craft but not how they looked or where the cameras pointed, or null. */
+        public string LoadNote { get; private set; }
 
         /* How many times a save has been serialised, for the single-pass test. */
         public int SaveWrites { get; private set; }
@@ -48,7 +76,8 @@ namespace Kerbcast
          * leaving out `dropped` tracks when every track's newest instant
          * together is over the cap, or null when not one track fits.
          * `floorUt` is the oldest instant the save can answer for. Before the
-         * bodies are known there is no horizon, and the ring's own floor stands.
+         * bodies are known there is no horizon, and the ring's own floor
+         * stands; so it does while a loaded save's history is held.
          */
         public byte[] Save(double nowUt, int capBytes, out double floorUt, out int dropped)
         {
@@ -58,13 +87,24 @@ namespace Kerbcast
             if (double.IsNaN(floorUt) || double.IsPositiveInfinity(floorUt)) floorUt = FloorUt;
             var partBytes = new Dictionary<PartRecord[], long>();
             long size = SizeAt(floorUt, partBytes);
-            double from = double.IsNegativeInfinity(floorUt) ? OldestUt() : floorUt;
+            /* Not from a horizon that reaches back past anything held, whose first steps would drop nothing. */
+            double from = Math.Max(floorUt, OldestUt());
+            double over = from;
+            bool cut = size > capBytes;
             for (int guard = 0; guard < 64 && size > capBytes; guard++)
             {
                 if (!(from < latest)) return null;
+                over = from;
                 from = Math.Min(from + Math.Max((latest - from) * 0.1, FloorMarginS), latest);
                 floorUt = from;
                 size = SizeAt(floorUt, partBytes);
+            }
+            /* Back towards the last floor that was over, so little of the cap goes unused. */
+            for (int i = 0; cut && i < 4 && size <= capBytes; i++)
+            {
+                double mid = (over + floorUt) / 2;
+                if (SizeAt(mid, partBytes) <= capBytes) floorUt = mid;
+                else over = mid;
             }
             List<HistoryTrack> keep = null;
             if (size > capBytes)
@@ -90,7 +130,7 @@ namespace Kerbcast
                 return bySize != 0 ? bySize : a.Value.Key.CompareTo(b.Value.Key);
             });
             var keep = new List<HistoryTrack>();
-            long size = HeaderBytes;
+            long size = HeaderBytes + SectionsBytes + AimsSize(floor);
             foreach (var kv in sized)
             {
                 if (size + kv.Key > capBytes) continue;
@@ -107,7 +147,7 @@ namespace Kerbcast
         /* The length Write would produce at `floor`, without writing it. */
         internal long SizeAt(double floor, Dictionary<PartRecord[], long> partBytes)
         {
-            long size = HeaderBytes;
+            long size = HeaderBytes + SectionsBytes + AimsSize(floor);
             foreach (var t in _tracks.Values)
                 if (t.EndUt >= floor) size += TrackSize(t, floor, partBytes);
             return size;
@@ -134,6 +174,24 @@ namespace Kerbcast
                 size += bytes;
             }
             size += (long)(t.Events.Count - FirstEvent(t, floor)) * SavedEventBytes;
+            if (HasStates(t))
+            {
+                size += SavedStatesHeaderBytes;
+                foreach (var line in t.States.Lines.Values)
+                    size += SavedStateBytes + (long)(line.Count - line.FirstAt(floor)) * SavedStateCornerBytes;
+            }
+            return size;
+        }
+
+        private static bool HasStates(HistoryTrack t) => t.States != null && t.States.Lines.Count > 0;
+
+        private static bool AimKept(MotionLine line, double floor) => line.Count > 0 && !(line.Closed && line.LastUt < floor);
+
+        private long AimsSize(double floor)
+        {
+            long size = 0;
+            foreach (var kv in Aims.Lines)
+                if (AimKept(kv.Value, floor)) size += SavedAimBytes + (long)(kv.Value.Count - kv.Value.FirstAt(floor)) * SavedAimCornerBytes;
             return size;
         }
 
@@ -188,8 +246,160 @@ namespace Kerbcast
                 keep.Sort((a, b) => a.Key.CompareTo(b.Key));
                 w.Write(keep.Count);
                 foreach (var t in keep) WriteTrack(w, t, floor);
+                long start = BeginSection(w, StatesTag);
+                WriteStates(w, keep, floor);
+                EndSection(w, start);
+                start = BeginSection(w, AimsTag);
+                WriteAims(w, floor);
+                EndSection(w, start);
                 w.Flush();
                 return ms.ToArray();
+            }
+        }
+
+        private static long BeginSection(BinaryWriter w, uint tag)
+        {
+            w.Write(tag);
+            w.Write(0);
+            w.Flush();
+            return w.BaseStream.Position;
+        }
+
+        private static void EndSection(BinaryWriter w, long start)
+        {
+            w.Flush();
+            long end = w.BaseStream.Position;
+            w.BaseStream.Position = start - 4;
+            w.Write((int)(end - start));
+            w.Flush();
+            w.BaseStream.Position = end;
+        }
+
+        private static void WriteStates(BinaryWriter w, List<HistoryTrack> tracks, double floor)
+        {
+            int count = 0;
+            foreach (var t in tracks) if (HasStates(t)) count++;
+            w.Write(count);
+            foreach (var t in tracks)
+            {
+                if (!HasStates(t)) continue;
+                w.Write(t.Key);
+                w.Write(t.States.Lines.Count);
+                foreach (var kv in t.States.Lines)
+                {
+                    w.Write(PartStateHistory.PartOf(kv.Key));
+                    w.Write((byte)PartStateHistory.ChannelOf(kv.Key));
+                    w.Write(PartStateHistory.ModuleOf(kv.Key));
+                    int first = kv.Value.FirstAt(floor);
+                    w.Write(kv.Value.Count - first);
+                    for (int i = first; i < kv.Value.Count; i++)
+                    {
+                        w.Write(kv.Value.UtAt(i));
+                        w.Write(kv.Value.ValueAt(i, 0));
+                    }
+                }
+            }
+        }
+
+        private void WriteAims(BinaryWriter w, double floor)
+        {
+            int count = 0;
+            foreach (var kv in Aims.Lines) if (AimKept(kv.Value, floor)) count++;
+            w.Write(count);
+            foreach (var kv in Aims.Lines)
+            {
+                var line = kv.Value;
+                if (!AimKept(line, floor)) continue;
+                w.Write(kv.Key);
+                int first = line.FirstAt(floor);
+                w.Write(line.Count - first);
+                for (int i = first; i < line.Count; i++)
+                {
+                    w.Write(line.UtAt(i));
+                    for (int k = 0; k < 3; k++) w.Write(line.ValueAt(i, k));
+                }
+            }
+        }
+
+        /*
+         * The sections after the tracks, none in a save from before there were
+         * any. The craft's history stands without them, so damage here drops
+         * only what they hold.
+         */
+        private void ReadSections(BinaryReader r)
+        {
+            var stream = r.BaseStream;
+            try
+            {
+                while (stream.Position < stream.Length)
+                {
+                    uint tag = r.ReadUInt32();
+                    int length = r.ReadInt32();
+                    long end = stream.Position + length;
+                    if (length < 0 || end > stream.Length) throw new InvalidDataException($"section of {length} bytes");
+                    if (tag == StatesTag) ReadStates(r);
+                    else if (tag == AimsTag) ReadAims(r);
+                    else stream.Position = end;
+                    if (stream.Position != end) throw new InvalidDataException($"section ends at {stream.Position}, not {end}");
+                }
+            }
+            catch (Exception ex)
+            {
+                LoadNote = ex.GetType().Name + ": " + ex.Message;
+                foreach (var t in _tracks.Values) t.States = null;
+                Aims.Clear();
+            }
+        }
+
+        private void ReadStates(BinaryReader r)
+        {
+            int tracks = Count(r, SavedStatesHeaderBytes);
+            for (int n = 0; n < tracks; n++)
+            {
+                long key = r.ReadInt64();
+                var t = Track(key);
+                if (t == null || t.IsBody || t.States != null) throw new InvalidDataException($"part states for track {key}");
+                t.States = new PartStateHistory();
+                int lines = Count(r, SavedStateBytes);
+                for (int k = 0; k < lines; k++)
+                {
+                    uint part = r.ReadUInt32();
+                    var channel = (StateChannel)r.ReadByte();
+                    ulong at = PartStateHistory.KeyOf(part, r.ReadByte(), channel);
+                    int corners = Count(r, SavedStateCornerBytes);
+                    if (corners == 0) throw new InvalidDataException($"track {key} has an empty part state");
+                    var line = new MotionLine(1, MotionLine.CapacityFor(corners));
+                    for (int i = 0; i < corners; i++)
+                    {
+                        double ut = r.ReadDouble();
+                        float value = r.ReadSingle();
+                        if (!Finite(ut) || !Finite(value) || (i > 0 && ut < line.LastUt)) throw new InvalidDataException($"track {key} part state {i}");
+                        line.Restore(ut, value, 0, 0);
+                    }
+                    t.States.Restore(at, line);
+                }
+            }
+        }
+
+        private void ReadAims(BinaryReader r)
+        {
+            int cameras = Count(r, SavedAimBytes);
+            for (int n = 0; n < cameras; n++)
+            {
+                uint id = r.ReadUInt32();
+                int corners = Count(r, SavedAimCornerBytes);
+                var line = corners > 0 && corners <= AimHistory.MaxCorners ? Aims.Restore(id) : null;
+                if (line == null) throw new InvalidDataException($"camera {id} aim");
+                for (int i = 0; i < corners; i++)
+                {
+                    double ut = r.ReadDouble();
+                    float yaw = r.ReadSingle(), pitch = r.ReadSingle(), fov = r.ReadSingle();
+                    bool gap = float.IsNaN(yaw);
+                    if (!Finite(ut) || (i > 0 && ut < line.LastUt) || (!gap && (!Finite(yaw) || !Finite(pitch) || !Finite(fov))))
+                        throw new InvalidDataException($"camera {id} aim {i}");
+                    line.Restore(ut, yaw, pitch, fov);
+                }
+                line.Close();
             }
         }
 
@@ -270,6 +480,7 @@ namespace Kerbcast
         public bool Load(byte[] data, double loadUt, out string error)
         {
             error = null;
+            LoadNote = null;
             UnusableEntries = 0;
             ClearHistory();
             if (data != null && data.Length > 0)
@@ -289,6 +500,7 @@ namespace Kerbcast
             }
             if (!double.IsNaN(loadUt) && !(_latestUt >= loadUt)) _latestUt = loadUt;
             RestoredUt = double.IsNaN(loadUt) ? (double?)null : loadUt;
+            HoldingRestored = _tracks.Count > 0;
             return error == null;
         }
 
@@ -331,6 +543,8 @@ namespace Kerbcast
                 int count = Count(r, TrackHeaderBytes + 12);
                 var names = new Dictionary<string, string>();
                 for (int n = 0; n < count; n++) ReadTrack(r, names);
+                ReadSections(r);
+                foreach (var t in _tracks.Values) Restretch(t);
                 FloorUt = floor;
                 _latestUt = latest;
                 _ghostSeq = ghostSeq;
@@ -493,6 +707,14 @@ namespace Kerbcast
         {
             if (!(mps > 0) || double.IsInfinity(mps.Value)) return;
             if (!SlowestLightSpeed.HasValue || mps.Value < SlowestLightSpeed.Value) SlowestLightSpeed = mps;
+        }
+
+        /* The host has said how much it wants kept, or had its chance to: the horizon trims the save's history again. */
+        public void ReleaseRestored()
+        {
+            bool was = Active;
+            HoldingRestored = false;
+            OnActiveChanged(was);
         }
 
         /* Game time passed while the ring was off: the save's history now has an unsampled gap after it. */

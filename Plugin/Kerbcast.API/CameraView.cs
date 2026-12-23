@@ -5,7 +5,9 @@ namespace Kerbcast.Api
     /**
      * <summary>
      * One camera as it was when the view was taken. Each call returns new views, so changing one
-     * changes nothing in the game.
+     * changes nothing in the game. Its aim, lens and place are the present ones, also for a camera shown an
+     * earlier instant through <see cref="ICommand.SetShownTime"/>: that picture is drawn with the aim recorded
+     * at its instant (the present aim when none was recorded), which each frame's own pan and field of view report.
      * </summary>
      */
     public sealed class CameraView
@@ -100,6 +102,24 @@ namespace Kerbcast.Api
          * </summary>
          */
         public string Occluder { get; set; }
+
+        /** <summary>Whether anyone is watching or recording this camera, or a client keeps it ready: its frames are wanted now. Added in API 1.6.</summary> */
+        public bool HasViewers { get; set; }
+
+        /** <summary>The game time (UT) the camera's part ceased to exist, NaN while it exists. Added in API 1.6.</summary> */
+        public double PartEndUt { get; set; } = double.NaN;
+
+        /**
+         * <summary>
+         * True only when Kerbcast saw the camera's part destroyed: a crash, heat, pressure or anything else that made
+         * it explode, or a landing in water too hard for it. False while the part exists, and for a part that was
+         * unloaded, recovered, terminated, stored or left standing on a wreck, one lost while unloaded or on rails,
+         * and any end Kerbcast cannot tell the cause of. It is set the moment the part goes, not when the picture a
+         * viewer is shown reaches <see cref="PartEndUt"/>: to a viewer shown an earlier instant it gives the end
+         * away. Added in API 1.6.
+         * </summary>
+         */
+        public bool PartDestroyed { get; set; }
 
         /** <summary>A copy of this view.</summary> */
         public CameraView Clone() => (CameraView)MemberwiseClone();

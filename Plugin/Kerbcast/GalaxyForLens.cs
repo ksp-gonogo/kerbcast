@@ -25,19 +25,26 @@ namespace Kerbcast
             if (main == null || body == null || sun == null) return null;
             var m = main.transform.position;
             if ((new DVec3(m.x, m.y, m.z) - eye).Magnitude < OwnFadeBeyondM) return null;
+            var s = sun.position;
+            return TintAt(body, eye, new DVec3(s.x, s.y, s.z), null, forward, fovDeg, out fade);
+        }
+
+        /* The cube's tint for a lens drawing the Sun at `sunAt`, wherever the main camera is. `sunSeen` is null to take the Sun as seen while it is above the lens's horizontal. */
+        public static Color? TintAt(CelestialBody body, DVec3 eye, DVec3 sunAt, bool? sunSeen, DVec3 forward, double fovDeg, out double fade)
+        {
+            fade = double.NaN;
             if (!GalaxySky.Limits(out float atmos, out float daytime, out float airPressure, out float glare)) return null;
 
             var centre = body.position;
             var fromCentre = eye - new DVec3(centre.x, centre.y, centre.z);
             var up = fromCentre.Normalized;
-            var s = sun.position;
-            var toSun = new DVec3(s.x, s.y, s.z) - eye;
+            var toSun = sunAt - eye;
             double zenith = CommandCameraMath.AngleBetween(up, toSun) * (180.0 / System.Math.PI);
             double offAxis = CommandCameraMath.AngleBetween(forward, toSun) * (180.0 / System.Math.PI);
             double altitude = fromCentre.Magnitude - body.Radius;
             double pressure = body.atmosphere && altitude < body.atmosphereDepth
                 ? FlightGlobals.getStaticPressure(altitude, body) * KpaToAtm : 0.0;
-            fade = CommandCameraMath.GalaxyFade(pressure, zenith, zenith < 90.0, offAxis, fovDeg, atmos, daytime, airPressure, glare);
+            fade = CommandCameraMath.GalaxyFade(pressure, zenith, sunSeen ?? zenith < 90.0, offAxis, fovDeg, atmos, daytime, airPressure, glare);
             return GalaxySky.TintFor((float)fade);
         }
     }

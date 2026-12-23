@@ -665,6 +665,23 @@ pub struct CameraState {
     /// same camera (send `SetTrackTarget` with `none` to hand back to kOS).
     #[serde(default)]
     pub track_mode: TrackMode,
+    /// The game's own id of the part a part camera sits on
+    /// (`Part.flightID`), which is not `flight_id`. `None` for every other
+    /// kind, and from plugins that do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_flight_id: Option<u32>,
+    /// The game time (UT, seconds) a part camera's part ceased to exist, for
+    /// a camera kept to show what it saw before. Sent when it happens, not
+    /// when a viewer's picture reaches it. The camera stays `Active`. `None`
+    /// while the part exists, and from plugins that do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_end_ut: Option<f64>,
+    /// Whether that part was seen destroyed. `false` when it ended some other
+    /// way (unloaded, recovered, left on a wreck) or by a cause not known,
+    /// `None` whenever `part_end_ut` is. Sent when it happens, so a viewer
+    /// shown an earlier instant would learn the end before seeing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_destroyed: Option<bool>,
     pub part_name: String,
     pub part_title: String,
     pub camera_name: String,
@@ -1796,10 +1813,12 @@ pub struct SettingsStatePayload {
     /// reported by the plugin's `global.status.json`. Reflects what the
     /// plugin has *applied*, not just what was last requested.
     pub throttle_main_screen: bool,
-    /// KSP mission time (`Planetarium.GetUniversalTime()`, seconds) at
-    /// which the video currently being produced was captured. `None` =
-    /// no clock yet (old plugin/sidecar, or first status not seen); a
-    /// consumer treats that as "unknown" and keeps a live passthrough.
+    /// KSP mission time (`Planetarium.GetUniversalTime()`, seconds): the
+    /// game's present as of the latest capture. It is not the instant a
+    /// camera shown an earlier one (a frame with `from_record`) shows, so
+    /// such a frame is dated only by its own stamp. `None` = no clock yet
+    /// (old plugin/sidecar, or first status not seen); a consumer treats
+    /// that as "unknown" and keeps a live passthrough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_ut: Option<f64>,
     /// Monotonic counter bumped only on a non-monotonic UT jump (revert,
@@ -1878,7 +1897,7 @@ pub struct SpaceLensStepPayload {
 /// Mission-time stamp of one video frame, sent on the control channel just
 /// before the frame's RTP packets. A browser matches it to a presented frame
 /// by `rtp_timestamp` (`requestVideoFrameCallback` metadata `rtpTimestamp`),
-/// which gives the exact UT that frame was rendered at.
+/// which gives the exact UT of the instant that frame shows.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1888,7 +1907,11 @@ pub struct FrameStampPayload {
     /// RTP timestamp (90 kHz clock) the frame's packets carry on this peer's
     /// track for that camera.
     pub rtp_timestamp: u32,
-    /// KSP universal time (seconds) the frame was rendered at.
+    /// KSP universal time (seconds) of the instant the frame shows: the
+    /// present it was rendered at, or with `from_record` the earlier
+    /// instant drawn. A black frame that stands for no instant (reason
+    /// `withheld`, or `partAbsent` from a kept camera given no instant)
+    /// carries the present it was sent at and no `from_record`.
     pub capture_ut: f64,
     /// Capture epoch (see `SettingsStatePayload::capture_epoch`) `capture_ut`
     /// belongs to.
@@ -1942,6 +1965,30 @@ pub struct FrameStampPayload {
     /// with `SetFrameStamps` `command: true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<FrameCommandState>,
+    /// The frame was drawn from the plugin's record of an earlier instant,
+    /// `capture_ut`, or is black in place of one. Absent for a frame of the
+    /// scene as it stood, and for a black frame that stands for no instant
+    /// (see `capture_ut`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_record: Option<bool>,
+    /// Why the frame is black: `noRecord`, `nearTerrain`, `inAtmosphere`,
+    /// `partAbsent`, `noLightSpeed`, `withheld` or `unknown`. Take a value
+    /// not listed here as `unknown`. Absent when the frame has a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undrawn_reason: Option<String>,
+    /// Changes when the camera's picture starts again from another instant,
+    /// so `capture_ut` may be earlier than the frame before. It starts
+    /// again in each scene, so compare it only within one `capture_epoch`.
+    /// Absent means 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_counter: Option<u32>,
+    /// The pan the frame was drawn with, degrees; positive yaw is right,
+    /// positive pitch is up. Absent for a camera that does not pan, from a
+    /// black frame, and from plugins that do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_yaw: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_pitch: Option<f64>,
 }
 
 /// Messages sent FROM the client TO the sidecar.
@@ -2261,6 +2308,11 @@ mod tests {
             encoded_bytes: None,
             keyframe: None,
             command: None,
+            from_record: None,
+            undrawn_reason: None,
+            restart_counter: None,
+            pan_yaw: None,
+            pan_pitch: None,
         });
         let s = serde_json::to_string(&msg).unwrap();
         assert_eq!(
@@ -2301,6 +2353,11 @@ mod tests {
             encoded_bytes: None,
             keyframe: None,
             command: None,
+            from_record: None,
+            undrawn_reason: None,
+            restart_counter: None,
+            pan_yaw: None,
+            pan_pitch: None,
         });
         let s = serde_json::to_string(&msg).unwrap();
         assert!(s.contains(r#""fov":40.0,"width":1280,"height":720"#), "{s}");
@@ -2475,9 +2532,15 @@ mod tests {
             encoded_bytes: Some(48_213),
             keyframe: Some(true),
             command: Some(command),
+            from_record: Some(true),
+            undrawn_reason: Some("nearTerrain".into()),
+            restart_counter: Some(3),
+            pan_yaw: Some(-12.5),
+            pan_pitch: Some(0.0),
         });
         let s = serde_json::to_string(&msg).unwrap();
         assert!(s.contains(r#""liveLightTimeS":23.25,"boundaryM":0.05,"sentWallMs":1793122552368.5,"encodedBytes":48213,"keyframe":true,"command":{"hasFix":true,"rangeM":1500.25"#), "{s}");
+        assert!(s.contains(r#""fromRecord":true,"undrawnReason":"nearTerrain","restartCounter":3,"panYaw":-12.5,"panPitch":0.0"#), "{s}");
         assert!(
             s.contains(r#""subjectUt":86398.123456789"#),
             "UTs keep every digit: {s}"
@@ -2734,6 +2797,9 @@ mod tests {
                 command_track: None,
                 crew_location: None,
                 track_mode: TrackMode::None,
+                part_flight_id: None,
+                part_end_ut: None,
+                part_destroyed: None,
                 part_name: "navCam1".into(),
                 part_title: "NavCam".into(),
                 camera_name: "NavCam".into(),
@@ -2799,6 +2865,9 @@ mod tests {
             command_track: None,
             crew_location: None,
             track_mode: TrackMode::None,
+            part_flight_id: None,
+            part_end_ut: None,
+            part_destroyed: None,
             part_name: String::new(),
             part_title: String::new(),
             camera_name: String::new(),
@@ -3375,6 +3444,9 @@ mod tests {
             command_track: None,
             crew_location: Some(CrewLocation::Eva),
             track_mode: TrackMode::None,
+            part_flight_id: None,
+            part_end_ut: None,
+            part_destroyed: None,
             part_name: String::new(),
             part_title: String::new(),
             camera_name: "Jebediah Kerman".into(),

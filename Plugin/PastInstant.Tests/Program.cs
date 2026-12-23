@@ -1209,6 +1209,25 @@ bool IsLatest<T>(ref T path, DVec3 lens, double tt, double c, double k, double t
         $"8 cameras on one craft run one solve per craft per frame ({lens.Solves} solves, {lens.Shared} shared)");
     Check(agree, "and every camera's sight has its light arrived at that camera");
 
+    /* A lens shown an earlier instant beside one on the present: neither costs the other its sights or holds. */
+    var table = new LensSightsTable();
+    long presentFirst = 0, pastFirst = 0;
+    for (int f = 0; f < 5; f++)
+    {
+        double t = 10000 + f / 60.0;
+        table.For(1, t).See(ring, 100, t, Kerbin, point, c, ref tree);
+        table.For(-8, t).See(ring, 100, t - 900, Kerbin, point, c, ref tree);
+        if (f == 0) (presentFirst, pastFirst) = (table.For(1, t).Solves, table.For(-8, t).Solves);
+    }
+    Check(presentFirst == 1 && pastFirst == 1 && table.For(1, 10001).Solves == 5 && table.For(-8, 10001).Solves == 5,
+        "a lens fifteen minutes back and one on the present are both kept from frame to frame");
+    table.For(2, 10100).See(ring, 100, 10100, Kerbin, point, c, ref tree);
+    Check(table.Count == 1, "and both go once nobody has asked for a minute");
+    table = new LensSightsTable();
+    table.For(1, 10000);
+    table.For(2, 9000);
+    Check(table.Count == 1, "or when the game goes back to before they were last asked for");
+
     var grow = new LensSights();
     grow.See(ring, 100, 10000, Kerbin, point, c, ref tree);
     grow.Cover(10000, 3);
@@ -1408,6 +1427,49 @@ bool IsLatest<T>(ref T path, DVec3 lens, double tt, double c, double k, double t
     drawn = 3;
     s = sights.SeeSubject(ring, 9, ref drawn, 1000, Kerbin, lens, c, ref tree);
     Check(s.Found && s.Pid == 1 && s.Parts.Parts.Length == 2, "a held craft whose own split's light has not arrived is drawn inside its parent, not blank");
+
+    /*
+     * A craft breaking up as it lands, as a Deck run recorded it: each
+     * break ends the craft at the instant a piece comes off, and the piece's
+     * record starts a tick later. Every instant shows one of them.
+     */
+    ring = NewRing(c);
+    const double Tick = 0.02;
+    ring.Record(LightHistory.CraftKey(1), Orbit(0, 0), HistoryReason.Start);
+    ring.SetComposition(1, 0, Parts(10, 11, 12, 13), 0, 0, 0);
+    ring.Record(LightHistory.CraftKey(1), Orbit(Te, 0), HistoryReason.Split);
+    ring.Split(1, 2, Te);
+    ring.PartLost(1, 10, Te);
+    ring.Destroyed(1, Te, ring.Generation);
+    ring.Record(LightHistory.CraftKey(2), Orbit(Te + Tick, 0), HistoryReason.Start);
+    ring.SetComposition(2, Te + Tick, Parts(11, 12, 13), 0, 0, 0);
+    ring.Record(LightHistory.CraftKey(2), Orbit(Te + 2 * Tick, 0), HistoryReason.Split);
+    ring.Split(2, 3, Te + 2 * Tick);
+    ring.PartLost(2, 11, Te + 2 * Tick);
+    ring.Destroyed(2, Te + 2 * Tick, ring.Generation);
+    ring.Record(LightHistory.CraftKey(3), Orbit(Te + 3 * Tick, 0), HistoryReason.Start);
+    ring.SetComposition(3, Te + 3 * Tick, Parts(12, 13), 0, 0, 0);
+    ring.Record(LightHistory.CraftKey(3), Orbit(Te + 10, 0), HistoryReason.Departure);
+    int blank = 0, wrongParts = 0, steps = 0;
+    double firstBlank = double.NaN;
+    for (double at = Te + 119; at <= Te + 122; at += 1e-4, steps++)
+    {
+        /* Fresh sights each time: what an instant shows depends on nothing drawn before it. */
+        var fresh = new LensSights();
+        bool any = false;
+        foreach (uint pid in new uint[] { 1, 2, 3 })
+        {
+            s = fresh.SeeAsItWas(ring, pid, at, Kerbin, lens, c, ref tree);
+            if (!s.Found) continue;
+            any = true;
+            int expect = s.Pid == 1 ? 4 : s.Pid == 2 ? 3 : 2;
+            if (s.Parts == null || s.Parts.Parts.Length != expect) wrongParts++;
+        }
+        if (any) continue;
+        if (blank++ == 0) firstBlank = at;
+    }
+    Check(blank == 0 && wrongParts == 0,
+        $"a craft breaking up is drawn at every instant, never blank between a piece's record and the craft it came off ({blank} of {steps} blank, first at {firstBlank:F4}; {wrongParts} with the wrong parts)");
 
     /* A split older than the ring: the child is never drawn as its parent. */
     var shortRing = new LightHistory { SystemDiameterM = 1e7 };

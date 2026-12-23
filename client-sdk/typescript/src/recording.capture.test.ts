@@ -71,6 +71,8 @@ class TapClient implements RecordingClient {
   readonly stamps = new Map<number, number>();
   /** rtpTimestamp -> the epoch of a stamp not in {@link epoch}. */
   readonly stampEpochs = new Map<number, number>();
+  /** rtpTimestamp -> the restart counter of a stamp that carries one. */
+  readonly stampRestarts = new Map<number, number>();
 
   camera(flightId: number): TapCamera {
     let cam = this.cams.get(flightId);
@@ -101,10 +103,10 @@ class TapClient implements RecordingClient {
   frameUt(
     _flightId: number,
     rtp: number,
-  ): { ut: number; epoch: number; source: "exact" | "estimated" } | null {
+  ): { ut: number; epoch: number; restartCounter?: number; source: "exact" | "estimated" } | null {
     const ut = this.stamps.get(rtp);
     const epoch = this.stampEpochs.get(rtp) ?? this.epoch;
-    return ut == null ? { ut: 0, epoch, source: "estimated" } : { ut, epoch, source: "exact" };
+    return ut == null ? { ut: 0, epoch, source: "estimated" } : { ut, epoch, restartCounter: this.stampRestarts.get(rtp), source: "exact" };
   }
 }
 
@@ -189,6 +191,32 @@ describe("capture-timed recording", () => {
     expect(handle.endedBy).toBe("camera-gone");
     expect(handle.utSamples.map((s) => s.ut)).toEqual(Array.from({ length: 6 }, (_, i) => 100 + i / 30));
     expect(handle.utEnd).toBeCloseTo(100 + 5 / 30);
+  });
+
+  it("ends when its camera's picture starts again from another instant, keeping none of the new run", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const client = new TapClient();
+    const controller = new RecordingController(client);
+    const cam = client.camera(1);
+    const aus = accessUnits();
+    const id = controller.startRecording(1);
+    for (let i = 0; i < 6; i++) {
+      client.stamps.set(i * 3000, 100 + i / 30);
+      client.stampRestarts.set(i * 3000, 2);
+      cam.send(aus[i], i * 3000);
+    }
+    for (let i = 6; i < 9; i++) {
+      client.stamps.set(i * 3000, 20 + i / 30);
+      client.stampRestarts.set(i * 3000, 3);
+      cam.send(aus[i], i * 3000);
+    }
+    await vi.waitFor(() => expect(controller.fetchRecording(id)).toBeDefined());
+
+    const handle = controller.fetchRecording(id)!;
+    expect(handle.endedBy).toBe("camera-gone");
+    expect(handle.utSamples.map((s) => s.ut)).toEqual(Array.from({ length: 6 }, (_, i) => 100 + i / 30));
+    expect(handle.durationMs).toBeCloseTo(200);
+    expect(controller.isRecording(1)).toBe(false);
   });
 
   it("cuts a revert's clip back to when its camera left the list, dropping frames whose stamps never came", async () => {

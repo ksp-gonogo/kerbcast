@@ -13,7 +13,8 @@ namespace Kerbcast
        on only around the command camera's local-layer renders.
 
        Known gaps: procedural meshes built at runtime (fairings) are absent,
-       part variants and texture switches show the prefab default. */
+       texture switches of other mods show the prefab default, and of moving
+       parts only those PartStates covers are posed. */
     internal sealed class CommandCameraTargetModel : IDisposable
     {
         private const string Tag = "[Kerbcast][CMDCAM]";
@@ -24,6 +25,26 @@ namespace Kerbcast
         /* A history-built model's part nodes by part id, kept across changes of its parts. */
         private readonly Dictionary<uint, Transform> _nodes = new Dictionary<uint, Transform>();
         private bool _show;
+        /* What the parts can look like, and the stretch of the history shown now. */
+        private readonly List<PartPose> _poses = new List<PartPose>();
+        private PartStateHistory _states;
+        private int _statesVersion;
+        private double _statesFrom, _statesUntil;
+        /* The save whose part states a model from the save shows. */
+        private ProtoVessel _saved;
+        /* The meshes of the parts with poses, measured again when one changes, and the reach of all the others. */
+        private readonly List<MeshFilter> _posedMeshes = new List<MeshFilter>();
+        private readonly HashSet<Transform> _posedNodes = new HashSet<Transform>();
+        private double _stillRadius;
+
+        private struct Moved
+        {
+            public Renderer Renderer;
+            public int Layer;
+            public UnityEngine.Rendering.ReflectionProbeUsage Probes;
+        }
+
+        private readonly List<Moved> _moved = new List<Moved>();
 
         /* True while the craft is under a pixel: only the sub-pixel camera
            draws it, the frame's own layers do not. */
@@ -45,12 +66,12 @@ namespace Kerbcast
             skipped = 0;
             foreach (var pps in pv.protoPartSnapshots)
             {
-                if (pps != null && AddPart(pps.partInfo, pps.partName, new Vector3((float)pps.position.x, (float)pps.position.y, (float)pps.position.z),
-                        pps.rotation) != null) parts++;
+                if (pps != null && AddPart(pps.persistentId, pps.partInfo, pps.partName,
+                        new Vector3((float)pps.position.x, (float)pps.position.y, (float)pps.position.z), pps.rotation) != null) parts++;
                 else skipped++;
             }
             Finish();
-            Radius = MeasureRadius(Vector3.zero, true);
+            ShowStates(pv);
         }
 
         private CommandCameraTargetModel(uint pid, Composition composition, uint flightId, out int parts, out int skipped)
@@ -66,17 +87,326 @@ namespace Kerbcast
                 else skipped++;
             }
             Finish();
-            Radius = MeasureRadius(ComOf(composition), false);
+            Radius = MeasureRadius(ComOf(composition));
         }
 
         private bool AddRecord(in PartRecord p)
         {
             var info = p.Name != null ? PartLoader.getPartInfoByName(p.Name) : null;
-            var node = AddPart(info, p.Name, new Vector3(p.Px, p.Py, p.Pz), new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw));
+            var node = AddPart(p.Pid, info, p.Name, new Vector3(p.Px, p.Py, p.Pz), new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw));
             if (node == null) return false;
             _nodes[p.Pid] = node;
             return true;
         }
+
+        /* The parts as the history has them at `ut`, for craft `pid` then. Costs one lookup while nothing in it moves. */
+        public void ShowStates(uint pid, double ut)
+        {
+            if (_root == null) return;
+            var states = LightHistoryHost.History.TrackFor(pid, ut)?.States;
+            if (states == null || (_poses.Count == 0 && states.HeatParts.Count == 0 && _glows.Count == 0)) return;
+            if (ReferenceEquals(states, _states) && states.Version == _statesVersion && ut >= _statesFrom && ut < _statesUntil) return;
+            _states = states;
+            _statesVersion = states.Version;
+            _statesFrom = double.NegativeInfinity;
+            _statesUntil = double.PositiveInfinity;
+            bool changed = false;
+            for (int i = 0; i < _poses.Count; i++)
+            {
+                var pose = _poses[i];
+                double from = double.NegativeInfinity;
+                if (pose.Suspends)
+                {
+                    if (TryPlace(states, pose, ut, ref from, out var at)) changed |= pose.Place(at);
+                    _statesFrom = Math.Max(_statesFrom, from);
+                    continue;
+                }
+                if (pose.Stretches)
+                {
+                    if (TryStretch(states, pose, ut, ref from, out float height, out var turn)) changed |= pose.Stretch(height, turn);
+                    _statesFrom = Math.Max(_statesFrom, from);
+                    from = double.NegativeInfinity;
+                }
+                if (!states.TryRead(pose.Part, pose.Module.Index, StateChannel.Look, ut, out float value, ref from, ref _statesUntil)) continue;
+                _statesFrom = Math.Max(_statesFrom, from);
+                changed |= pose.Show(value);
+                if (pose.FollowsSun) pose.NoteOpen(states, value, from);
+                if (pose.Module.Kind != PartStateKind.Chute) continue;
+                from = double.NegativeInfinity;
+                pose.Lean(states.TryRead(pose.Part, pose.Module.Index, StateChannel.ChuteSpread, ut, out float most, ref from, ref _statesUntil) ? most : 0);
+                _statesFrom = Math.Max(_statesFrom, from);
+            }
+            if (changed) Settle();
+            if (changed && Parts != null) Radius = Math.Max(_stillRadius, Reach(_posedMeshes, ComOf(Parts)));
+            ShowHeat(states, ut);
+        }
+
+        private static readonly int TemperatureColorId = Shader.PropertyToID("_TemperatureColor");
+        private static readonly int RimColorId = Shader.PropertyToID("_RimColor");
+        private static readonly int RimFalloffId = Shader.PropertyToID("_RimFalloff");
+        /* The rim's falloff a part's highlight sets (Part.CreateRendererLists). */
+        private const float RimFalloff = 2f;
+        private const float HeatLogEveryS = 5f;
+        private static MaterialPropertyBlock s_heatBlock;
+
+        /* A part's renderers that take the game's glow with heat, and the heat and rim last put on them. */
+        private sealed class Glow
+        {
+            public Renderer[] Renderers;
+            public float AlphaScale;
+            public float EdgeThreshold;
+            public float Shown = float.NaN;
+            public float Edge = float.NaN;
+        }
+
+        private readonly Dictionary<uint, Glow> _glows = new Dictionary<uint, Glow>();
+        private readonly List<uint> _cooled = new List<uint>();
+        private float _heatLogAt;
+
+        /*
+         * Each part's glow with heat at `ut`, coloured as the game colours a
+         * part at that skin temperature (Part.Update), and its overheating rim
+         * as the game's temperature gauge rims it. Only the parts the history
+         * has a heat for are looked at.
+         */
+        private void ShowHeat(PartStateHistory states, double ut)
+        {
+            foreach (uint part in states.HeatParts)
+            {
+                double from = double.NegativeInfinity;
+                bool hasHeat = states.TryRead(part, 0, StateChannel.SkinHeat, ut, out float heat, ref from, ref _statesUntil);
+                if (hasHeat) _statesFrom = Math.Max(_statesFrom, from);
+                from = double.NegativeInfinity;
+                bool hasEdge = states.TryRead(part, 0, StateChannel.HeatEdge, ut, out float edge, ref from, ref _statesUntil);
+                if (hasEdge) _statesFrom = Math.Max(_statesFrom, from);
+                if (!hasHeat && !hasEdge) continue;
+                if (!_glows.TryGetValue(part, out var glow)) _glows[part] = glow = GlowOf(part);
+                if (glow == null) continue;
+                bool was = Lit(glow);
+                bool rimmed = glow.Edge > 0f;
+                bool changed = (hasHeat && Heat(glow, heat)) | (hasEdge && Rim(glow, edge));
+                if (!changed) continue;
+                Apply(glow);
+                LogHeat(part, glow, ut, was != Lit(glow) || rimmed != glow.Edge > 0f);
+            }
+            /* A part whose record of heat has gone, as on a rewind, is drawn as it was built. */
+            _cooled.Clear();
+            foreach (var kv in _glows)
+                if (!states.HeatParts.Contains(kv.Key)) _cooled.Add(kv.Key);
+            foreach (uint part in _cooled)
+            {
+                var glow = _glows[part];
+                _glows.Remove(part);
+                if (glow == null) continue;
+                bool shown = !float.IsNaN(glow.Shown) | !float.IsNaN(glow.Edge);
+                Heat(glow, 0f);
+                Rim(glow, 0f);
+                if (shown) Apply(glow);
+            }
+        }
+
+        private static bool Lit(Glow glow) => glow.Shown > 0f || glow.Edge > 0f;
+
+        private Glow GlowOf(uint part)
+        {
+            var node = NodeOf(part);
+            var name = node != null ? node.name : null;
+            var prefab = name != null ? PartLoader.getPartInfoByName(name)?.partPrefab : null;
+            if (prefab == null) return null;
+            var found = new List<Renderer>();
+            foreach (var r in node.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r is ParticleSystemRenderer) continue;
+                foreach (var m in r.sharedMaterials)
+                    if (m != null && m.HasProperty(TemperatureColorId))
+                    {
+                        found.Add(r);
+                        break;
+                    }
+            }
+            return found.Count > 0
+                ? new Glow
+                {
+                    Renderers = found.ToArray(),
+                    AlphaScale = prefab.blackBodyRadiationAlphaMult,
+                    EdgeThreshold = PhysicsGlobals.TemperatureGaugeHighlightThreshold * prefab.edgeHighlightThresholdMult,
+                }
+                : null;
+        }
+
+        private static bool Heat(Glow glow, float heat)
+        {
+            if (glow.Shown == heat) return false;
+            glow.Shown = heat;
+            return true;
+        }
+
+        private static bool Rim(Glow glow, float edge)
+        {
+            if (glow.Edge == edge) return false;
+            glow.Edge = edge;
+            return true;
+        }
+
+        private static Color GlowColour(Glow glow, float heat)
+        {
+            var colour = PhysicsGlobals.BlackBodyRadiation.Evaluate(heat);
+            colour.a *= PhysicsGlobals.BlackBodyRadiationAlphaMult * glow.AlphaScale;
+            return colour;
+        }
+
+        private static Color RimColour(Glow glow, float edge)
+        {
+            HeatEdge.Rim(edge, glow.EdgeThreshold, Highlighting.Highlighter.HighlighterLimit, out float r, out float g, out float b, out float a);
+            return new Color(r, g, b, a);
+        }
+
+        /* Puts the heat and rim last worked out on the part's renderers, as the part's own property block carries both in the game. */
+        private static void Apply(Glow glow)
+        {
+            if (s_heatBlock == null) s_heatBlock = new MaterialPropertyBlock();
+            bool heat = !float.IsNaN(glow.Shown), rim = !float.IsNaN(glow.Edge);
+            var colour = heat ? GlowColour(glow, glow.Shown) : default;
+            var rimColour = rim ? RimColour(glow, glow.Edge) : default;
+            foreach (var r in glow.Renderers)
+            {
+                if (r == null) continue;
+                r.GetPropertyBlock(s_heatBlock);
+                if (heat) s_heatBlock.SetColor(TemperatureColorId, colour);
+                if (rim)
+                {
+                    s_heatBlock.SetColor(RimColorId, rimColour);
+                    s_heatBlock.SetFloat(RimFalloffId, RimFalloff);
+                }
+                r.SetPropertyBlock(s_heatBlock);
+            }
+        }
+
+        /* What a past view draws a part's heat from, on each change of whether it glows or is rimmed and at most every few seconds between. */
+        private void LogHeat(uint part, Glow glow, double ut, bool turned)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (!turned && now < _heatLogAt) return;
+            _heatLogAt = now + HeatLogEveryS;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            float heat = float.IsNaN(glow.Shown) ? 0f : glow.Shown;
+            float edge = float.IsNaN(glow.Edge) ? 0f : glow.Edge;
+            float from = PhysicsGlobals.BlackBodyRadiationMin, to = PhysicsGlobals.BlackBodyRadiationMax;
+            string skin = heat > 0f ? (from + heat * (to - from)).ToString("F0", inv) : "cool";
+            Debug.Log($"[Kerbcast][PICTURE] event=past-heat craft={PersistentId} part={part} ut={ut.ToString("F2", inv)} heat={heat.ToString("F4", inv)} skinK={skin} "
+                + $"glow={Show(GlowColour(glow, heat))} edge={edge.ToString("F3", inv)} edgeFrom={glow.EdgeThreshold.ToString("F3", inv)} "
+                + $"rim={Show(RimColour(glow, edge))} rimFalloff={RimFalloff.ToString("F1", inv)} renderers={glow.Renderers.Length}");
+        }
+
+        private static string Show(Color c)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            return $"{c.r.ToString("F3", inv)},{c.g.ToString("F3", inv)},{c.b.ToString("F3", inv)},{c.a.ToString("F3", inv)}";
+        }
+
+        private bool TryPlace(PartStateHistory states, PartPose pose, double ut, ref double from, out Vector3 at)
+        {
+            at = default;
+            byte m = pose.Module.Index;
+            return states.TryRead(pose.Part, m, StateChannel.SuspensionX, ut, out at.x, ref from, ref _statesUntil)
+                && states.TryRead(pose.Part, m, StateChannel.SuspensionY, ut, out at.y, ref from, ref _statesUntil)
+                && states.TryRead(pose.Part, m, StateChannel.SuspensionZ, ut, out at.z, ref from, ref _statesUntil);
+        }
+
+        private bool TryStretch(PartStateHistory states, PartPose pose, double ut, ref double from, out float height, out Quaternion turn)
+        {
+            turn = Quaternion.identity;
+            float x = 0, y = 0, z = 0;
+            byte m = pose.Module.Index;
+            if (!states.TryRead(pose.Part, m, StateChannel.ClampHeight, ut, out height, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.ClampTurnX, ut, out x, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.ClampTurnY, ut, out y, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.ClampTurnZ, ut, out z, ref from, ref _statesUntil)
+                || !ClampLook.TryTurn(ref x, ref y, ref z, out float w)) return false;
+            turn = new Quaternion(x, y, z, w);
+            return true;
+        }
+
+        /*
+         * Once every clip and variant is posed: a leg's deploy clip moves the
+         * part its suspension holds, and a variant can show a shroud that
+         * was taken off.
+         */
+        private void Settle()
+        {
+            for (int i = 0; i < _poses.Count; i++)
+                if (_poses[i].Settles) _poses[i].Settle();
+        }
+
+        /* Turns the panels that follow the Sun as they stood at `ut`, once the model is placed; `sun` is the way to it in world axes. */
+        public void FaceSun(Vector3 sun, double ut)
+        {
+            for (int i = 0; i < _poses.Count; i++)
+                if (_poses[i].FollowsSun) _poses[i].Turn(sun, ut);
+        }
+
+        /*
+         * Turns open parachutes into the air each one's part moved through,
+         * as slowly as the game turns them (ChuteLook.TryCanopyFacing), worked
+         * out from craft `pid`'s recorded motion and turn up to `ut`, once the
+         * model is placed.
+         */
+        public void FaceAir(uint pid, double ut)
+        {
+            if (_root == null) return;
+            int i = 0;
+            while (i < _poses.Count && !_poses[i].ShowsCanopy) i++;
+            if (i == _poses.Count) return;
+            var ring = LightHistoryHost.History;
+            if (!ring.TryMotionAt(pid, ut, out var s)) return;
+            var spin = ring.SpinOf(s.Body).Rate;
+            var root = _root.transform;
+            var com = Parts != null ? ComOf(Parts) : Vector3.zero;
+            for (; i < _poses.Count; i++)
+            {
+                var pose = _poses[i];
+                if (!pose.ShowsCanopy) continue;
+                var offset = root.InverseTransformPoint(pose.Anchor) - com;
+                if (!ChuteLook.TryCanopyFacing(ring, pid, ut, spin, new DVec3(offset.x, offset.y, offset.z), out var air)) continue;
+                pose.FaceAir(root.TransformDirection(new Vector3((float)air.X, (float)air.Y, (float)air.Z)), root.TransformPoint(com));
+            }
+        }
+
+        /* The parts as a save has them; read again only from a newer save. */
+        public void ShowStates(ProtoVessel saved)
+        {
+            if (saved?.protoPartSnapshots == null || ReferenceEquals(saved, _saved) || _root == null) return;
+            bool first = _saved == null, changed = false;
+            _saved = saved;
+            int from = 0;
+            foreach (var pps in saved.protoPartSnapshots)
+            {
+                if (pps == null) continue;
+                /* The poses are in the order of the parts they were built from. */
+                int at = from;
+                while (at < _poses.Count && _poses[at].Part != pps.persistentId) at++;
+                if (at == _poses.Count) continue;
+                for (; at < _poses.Count && _poses[at].Part == pps.persistentId; at++)
+                {
+                    var pose = _poses[at];
+                    if (pose.Suspends) { if (PartStates.TryPlace(pose.Module, pps, out var place)) changed |= pose.Place(place); }
+                    else
+                    {
+                        if (pose.Stretches && PartStates.TryStretch(pose.Module, pps, out float height, out var turn)) changed |= pose.Stretch(height, turn);
+                        if (PartStates.TryLook(pose.Module, pps, out float value)) changed |= pose.Show(value);
+                    }
+                }
+                from = at;
+            }
+            if (changed) Settle();
+            if (first || changed) Radius = MeasureRadius(Vector3.zero);
+        }
+
+        /* What every part's node hangs from, placed and scaled with the model. */
+        internal Transform Root => _root != null ? _root.transform : null;
+
+        /* The node a part the history had hangs from, its model the only child; null for one with no model. */
+        internal Transform NodeOf(uint part) => _nodes.TryGetValue(part, out var node) ? node : null;
 
         private static Vector3 ComOf(Composition c) => new Vector3(c.ComX, c.ComY, c.ComZ);
 
@@ -112,9 +442,10 @@ namespace Kerbcast
                 removed++;
             }
             Parts = composition;
+            _states = null;
             Finish();
             if (!woke) _root.SetActive(false);
-            Radius = MeasureRadius(ComOf(composition), false);
+            Radius = MeasureRadius(ComOf(composition));
             return true;
         }
 
@@ -129,7 +460,7 @@ namespace Kerbcast
         }
 
         /* One part's prefab model at its pose about the root part; null when it has none. Called with the root inactive. */
-        private Transform AddPart(AvailablePart info, string name, Vector3 position, Quaternion rotation)
+        private Transform AddPart(uint pid, AvailablePart info, string name, Vector3 position, Quaternion rotation)
         {
             var prefab = info?.partPrefab;
             var model = prefab != null ? prefab.transform.Find("model") : null;
@@ -142,6 +473,9 @@ namespace Kerbcast
             clone.transform.localPosition = model.localPosition;
             clone.transform.localRotation = model.localRotation;
             clone.transform.localScale = model.localScale;
+            int before = _poses.Count;
+            PartStates.AddPoses(info, pid, clone, _poses);
+            if (_poses.Count > before) _posedNodes.Add(node);
             Strip(clone);
             return node;
         }
@@ -191,7 +525,7 @@ namespace Kerbcast
             }
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             Debug.Log($"{Tag} cam={flightId} target model built: {what} parts={parts} skipped={skipped} "
-                + $"renderers={m._renderers.Count} radius={m.Radius:F1}m buildMs={ms:F1} hooks={m._hooks.Count} (fairings and variants not reproduced)");
+                + $"renderers={m._renderers.Count} radius={m.Radius:F1}m buildMs={ms:F1} hooks={m._hooks.Count} posed={m._poses.Count} (fairings not reproduced)");
             return m;
         }
 
@@ -221,6 +555,36 @@ namespace Kerbcast
             bool v = on && _show && subpixelPass == SubpixelMode;
             for (int i = 0; i < _renderers.Count; i++)
                 if (_renderers[i] != null) _renderers[i].enabled = v;
+        }
+
+        /*
+         * Moves every renderer to `layer`, out of reach of the scene's
+         * reflection probe, which shows what is round the active craft now.
+         * MoveBack undoes it, so the next camera finds the model as built.
+         */
+        internal void MoveTo(int layer)
+        {
+            MoveBack();
+            for (int i = 0; i < _renderers.Count; i++)
+            {
+                var r = _renderers[i];
+                if (r == null) continue;
+                _moved.Add(new Moved { Renderer = r, Layer = r.gameObject.layer, Probes = r.reflectionProbeUsage });
+                r.gameObject.layer = layer;
+                r.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+            }
+        }
+
+        internal void MoveBack()
+        {
+            for (int i = _moved.Count - 1; i >= 0; i--)
+            {
+                var m = _moved[i];
+                if (m.Renderer == null) continue;
+                m.Renderer.gameObject.layer = m.Layer;
+                m.Renderer.reflectionProbeUsage = m.Probes;
+            }
+            _moved.Clear();
         }
 
         /* The scene was torn down under it. */
@@ -253,18 +617,36 @@ namespace Kerbcast
             catch (Exception) { /* a component another depends on; harmless once renderers are off */ }
         }
 
-        /* From mesh bounds rather than Renderer.bounds, which a disabled renderer
-           does not keep current. */
-        private double MeasureRadius(Vector3 localCentre, bool includeInactive)
+        /*
+         * From mesh bounds rather than Renderer.bounds, which a disabled renderer
+         * does not keep current. Sorts out the meshes of the parts with poses,
+         * so a panel that opens has only those measured again.
+         */
+        private double MeasureRadius(Vector3 localCentre)
         {
-            /* At build the root is unscaled, so the save's model keeps the world-space measure it always had. */
-            if (Parts == null) return MeasureWorld(includeInactive);
-            /* A history-built model is re-measured while placed, perhaps shrunk as a proxy: in the root's own units. */
+            var root = _root.transform;
+            var still = new List<MeshFilter>();
+            _posedMeshes.Clear();
+            foreach (var mf in _root.GetComponentsInChildren<MeshFilter>(true))
+            {
+                var node = mf.transform;
+                while (node.parent != null && node.parent != root) node = node.parent;
+                (_posedNodes.Contains(node) ? _posedMeshes : still).Add(mf);
+            }
+            _stillRadius = Reach(still, localCentre);
+            return Math.Max(_stillRadius, Reach(_posedMeshes, localCentre));
+        }
+
+        /* In the root's own units: a model is measured again while placed, perhaps shrunk as a proxy. */
+        private double Reach(List<MeshFilter> meshes, Vector3 localCentre)
+        {
             var root = _root.transform;
             double r = 0;
-            foreach (var mf in _root.GetComponentsInChildren<MeshFilter>(includeInactive))
+            for (int i = 0; i < meshes.Count; i++)
             {
-                var mesh = mf != null ? mf.sharedMesh : null;
+                var mf = meshes[i];
+                if (mf == null || !ShownInModel(mf.transform, root)) continue;
+                var mesh = mf.sharedMesh;
                 if (mesh == null) continue;
                 var t = mf.transform;
                 var local = root.InverseTransformPoint(t.TransformPoint(mesh.bounds.center));
@@ -272,6 +654,14 @@ namespace Kerbcast
                 if (d > r) r = d;
             }
             return Math.Max(r, 1.0);
+        }
+
+        /* Not switched off by its variant or with its part. The root itself may be off while its parts change. */
+        private static bool ShownInModel(Transform t, Transform root)
+        {
+            for (; t != null && t != root; t = t.parent)
+                if (!t.gameObject.activeSelf) return false;
+            return true;
         }
 
         /* A mesh's extents in the root's units: its scale relative to the root's. */
@@ -282,23 +672,6 @@ namespace Kerbcast
             float scale = Mathf.Max(Mathf.Abs(s.x), Mathf.Max(Mathf.Abs(s.y), Mathf.Abs(s.z)));
             float rootScale = Mathf.Max(Mathf.Abs(rs.x), Mathf.Max(Mathf.Abs(rs.y), Mathf.Abs(rs.z)));
             return rootScale > 0 ? extents.magnitude * scale / rootScale : extents.magnitude * scale;
-        }
-
-        private double MeasureWorld(bool includeInactive)
-        {
-            var centre = _root.transform.position;
-            double r = 0;
-            foreach (var mf in _root.GetComponentsInChildren<MeshFilter>(includeInactive))
-            {
-                var mesh = mf != null ? mf.sharedMesh : null;
-                if (mesh == null) continue;
-                var t = mf.transform;
-                var s = t.lossyScale;
-                float scale = Mathf.Max(Mathf.Abs(s.x), Mathf.Max(Mathf.Abs(s.y), Mathf.Abs(s.z)));
-                double d = (t.TransformPoint(mesh.bounds.center) - centre).magnitude + mesh.bounds.extents.magnitude * scale;
-                if (d > r) r = d;
-            }
-            return Math.Max(r, 1.0);
         }
     }
 

@@ -3747,6 +3747,60 @@ mod tests {
         );
     }
 
+    /* The plugin can keep a camera whose part is gone, on the same ring and under
+    a manifest that still says active. Its viewers must see nothing happen: no
+    reattach, no new attach number, and the same track still fed. */
+    #[tokio::test]
+    async fn a_camera_kept_on_its_ring_never_disturbs_its_viewers() {
+        use crate::shared_mem::{MmapFrameRing, MmapRingConfig};
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = MmapRingConfig {
+            slot_count: 4,
+            max_width: 64,
+            max_height: 64,
+        };
+        let write_manifest = || {
+            std::fs::write(
+                dir.path().join("1.info.json"),
+                r#"{"lifecycle":"active","flight_id":1,"part_name":"hc.navcam","part_title":"NavCam","camera_name":"NavCam","vessel_name":"booster","supports_zoom":false,"fov":60.0,"fov_min":10.0,"fov_max":90.0,"supports_pan":false,"pan_yaw_min":0.0,"pan_yaw_max":0.0,"pan_pitch_min":0.0,"pan_pitch_max":0.0}"#,
+            )
+            .unwrap();
+        };
+        MmapFrameRing::create(&dir.path().join("1.ring"), cfg).expect("create ring");
+        write_manifest();
+        let registry = Arc::new(CameraRegistry::new(dir.path().to_path_buf()));
+        registry.rescan().await;
+        let peer = Arc::new(
+            KerbcastPeer::new(registry.clone(), &[1], 2)
+                .await
+                .expect("peer"),
+        );
+        let cam = registry.get(1).await.expect("camera attached");
+        let track = peer.slots.lock().await[0].track.clone();
+
+        for _ in 0..3 {
+            write_manifest();
+            let outcome = registry.rescan().await;
+            assert!(outcome.attached.is_empty(), "no reattach");
+            assert!(outcome.removed.is_empty(), "never leaves the list");
+            assert!(outcome.newly_destroyed.is_empty(), "never destroyed");
+            resync_after_camera_churn(&registry, std::slice::from_ref(&peer), &outcome.attached)
+                .await;
+        }
+
+        let after = registry.get(1).await.expect("camera still listed");
+        assert!(Arc::ptr_eq(&cam, &after), "the same entry");
+        assert_eq!(registry.protocol_state(1).await.unwrap().attach, 1);
+        assert_eq!(after.subscribers.load(Ordering::Acquire), 1);
+        assert!(
+            after.tier_of(&track).await.is_some(),
+            "its track is still fed"
+        );
+        assert_eq!(peer.slots.lock().await[0].bound, Some(1), "and still bound");
+    }
+
     /* A subscribe that looked the camera up just before a rescan replaced it adds
     its track to the discarded entry, and binds its slot only after the churn
     resync has already run. The live entry never hears of the viewer, so it goes

@@ -189,7 +189,7 @@ namespace Kerbcast
      * truth, and a scene where the owner never calls at all lets browsers
      * manage the blank cameras (ReservationWatch). It is saved with
      * Kerbcast's settings, keeps the silence text the owner last took the
-     * lock with, lapses at startup when the assembly is gone, and the player
+     * lock with and whether it withheld unordered cameras, lapses at startup when the assembly is gone, and the player
      * can clear it in game.
      */
     internal sealed class LockReservation
@@ -197,16 +197,29 @@ namespace Kerbcast
         public string Owner { get; private set; }
         public string Assembly { get; private set; }
         public string SilentText { get; private set; }
+        /* Whether the owner last took the lock with WithholdUnordered. */
+        public bool WithholdUnordered { get; private set; }
         public bool Held => Owner != null;
+
+        /* What a reserved scene's lock is taken with before its owner can call. */
+        public LockOptions StartOptions =>
+            LockOptions.WorldModelRequired | (WithholdUnordered ? LockOptions.WithholdUnordered : LockOptions.None);
 
         /* Called after every change, to save it. */
         public Action Changed { get; set; }
+
+        /* Called with the owner whose reservation was cleared or lapsed. */
+        public Action<string> Cleared { get; set; }
 
         /* The owner's later call replaces it; another owner's throws (see ReservedAssemblies.Check). */
         public void Reserve(string owner, string ownerAssembly)
         {
             ReservedAssemblies.Check(owner, ownerAssembly, Owner);
-            if (!Holds(owner)) SilentText = null;
+            if (!Holds(owner))
+            {
+                SilentText = null;
+                WithholdUnordered = false;
+            }
             Owner = owner;
             Assembly = ownerAssembly;
             Changed?.Invoke();
@@ -216,36 +229,33 @@ namespace Kerbcast
         public void Clear(string owner)
         {
             if (!Holds(owner)) return;
-            Owner = null;
-            Assembly = null;
-            SilentText = null;
-            Changed?.Invoke();
+            Drop();
         }
 
         /* The player's way out, whoever the owner is. */
         public void ClearForPlayer()
         {
             if (!Held) return;
-            Owner = null;
-            Assembly = null;
-            SilentText = null;
-            Changed?.Invoke();
+            Drop();
         }
 
-        /* The owner took the lock with this silence text; reserved scenes start with it. */
-        public void NoteSilentText(string owner, string silentText)
+        /* The owner took or renewed the lock with this silence text and these options; reserved scenes start with the text and WithholdUnordered. */
+        public void NoteTake(string owner, string silentText, LockOptions options)
         {
-            if (!Holds(owner) || string.Equals(SilentText, silentText, StringComparison.Ordinal)) return;
+            bool withholds = (options & LockOptions.WithholdUnordered) != 0;
+            if (!Holds(owner) || (withholds == WithholdUnordered && string.Equals(SilentText, silentText, StringComparison.Ordinal))) return;
             SilentText = silentText;
+            WithholdUnordered = withholds;
             Changed?.Invoke();
         }
 
-        /* Restores a saved reservation without saving it again. */
-        public void Load(string owner, string ownerAssembly, string silentText)
+        /* Restores a saved reservation without saving it again; `withholdUnordered` is null in one saved before the option existed. */
+        public void Load(string owner, string ownerAssembly, string silentText, string withholdUnordered = null)
         {
             Owner = string.IsNullOrEmpty(owner) ? null : owner;
             Assembly = Owner == null ? null : ownerAssembly;
             SilentText = Owner == null || string.IsNullOrEmpty(silentText) ? null : silentText;
+            WithholdUnordered = Owner != null && bool.TryParse(withholdUnordered, out bool withholds) && withholds;
         }
 
         /* At startup: drops the reservation when its assembly is missing, empty or always loaded. True when it lapsed. */
@@ -253,11 +263,19 @@ namespace Kerbcast
         {
             if (!Held) return false;
             if (!string.IsNullOrEmpty(Assembly) && !ReservedAssemblies.IsReserved(Assembly) && assemblyLoaded(Assembly)) return false;
+            Drop();
+            return true;
+        }
+
+        private void Drop()
+        {
+            string owner = Owner;
             Owner = null;
             Assembly = null;
             SilentText = null;
+            WithholdUnordered = false;
             Changed?.Invoke();
-            return true;
+            Cleared?.Invoke(owner);
         }
 
         private bool Holds(string owner) => owner != null && string.Equals(Owner, owner, StringComparison.Ordinal);

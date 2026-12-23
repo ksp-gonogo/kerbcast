@@ -513,6 +513,105 @@ PartRecord[] Parts(uint first, int count)
     Check(!g.IsOffKepler(Mun) && g.BodiesOffKepler == 0, "is forgotten when the ring is cleared for another game");
 }
 
+/* ---- A craft off rails under inverse rotation: the frame its orbit was rebuilt under ---- */
+{
+    /*
+     * Recorded on a Deck: a craft under its parachute near Kerbin's surface,
+     * its state at the first entry here and every later entry, with whether it
+     * sat one tick of Kerbin's turn ahead (1) or not (0), which came and went
+     * with the frame rate. At touchdown the craft came to rest under the
+     * entries marked 0; those marked 1 were 3.5 m east of it.
+     */
+    double t0 = 126142.28;
+    var r0 = new DVec3(479566.29413914675, -1022.2218111540792, -364823.4845766992);
+    var v0 = new DVec3(100.6804332257943, 0.012988667478311924, 144.1591747245976);
+    var recorded = new (double Ut, int Ahead)[]
+    {
+        (126142.40, 0), (126142.52, 1), (126142.62, 0), (126142.72, 1), (126142.82, 1), (126142.92, 0), (126143.04, 1),
+        (126143.14, 0), (126143.26, 0), (126143.38, 1), (126143.50, 0), (126143.62, 1), (126143.72, 0), (126143.84, 1),
+        (126143.94, 0), (126144.08, 1), (126144.18, 0), (126144.28, 1), (126144.40, 0), (126144.52, 1), (126144.62, 0),
+        (126144.76, 1), (126144.86, 0), (126144.96, 1), (126145.06, 0), (126145.20, 1), (126145.30, 0), (126145.40, 1),
+        (126145.52, 0), (126145.64, 1), (126145.76, 0), (126145.90, 1), (126146.00, 0),
+    };
+    /* Kerbin spins about the ring's -Y; under inverse rotation a point fixed in the world turns with it in the ring's axes. */
+    var spin = new DVec3(0, -2 * Math.PI / 21549.425, 0);
+    DQuat DeRot(double ut) => DQuat.FromRotationVector(spin * (ut - t0));
+    (DVec3 p, DVec3 v) Truth(double ut) { LightHistoryMath.Kepler(r0, v0, MuKerbin, ut - t0, out var p, out var v); return (p, v); }
+
+    var raw = NewRing();
+    var fixedRing = new LightHistory { SystemDiameterM = 2.4e11 };
+    fixedRing.SetBodies(bodies);
+    fixedRing.SetLightSpeed(299792458.0);
+    raw.Sample(7, State(t0, Kerbin, r0, v0), true, false);
+    fixedRing.Sample(7, State(t0, Kerbin, r0, v0), true, false);
+    double worstFixed = 0, worstUpdateShift = 0;
+    int ahead = 0, at = -1;
+    int ticks = (int)Math.Round((recorded[recorded.Length - 1].Ut - t0) / Tick);
+    for (int k = 1; k <= ticks; k++)
+    {
+        double ut = t0 + k * Tick, tracked = ut - Tick;
+        while (at + 1 < recorded.Length && recorded[at + 1].Ut <= ut + 1e-6) at++;
+        bool inFixedUpdate = at >= 0 && recorded[at].Ahead == 1;
+        /* KSP: the world position of a tick back, turned to fixed axes under this tick's rotation when rebuilt in FixedUpdate, that tick's when in Update. */
+        var then = Truth(tracked);
+        var world = DeRot(tracked).Conjugate.Rotate(then.p);
+        var worldV = DeRot(tracked).Conjugate.Rotate(then.v);
+        var under = inFixedUpdate ? DeRot(ut) : DeRot(tracked);
+        var x = under.Rotate(world);
+        LightHistoryMath.Kepler(x, under.Rotate(worldV), MuKerbin, Tick, out var read, out var readV);
+
+        var shift = TrackedFrame.Shift(x, world, DeRot(tracked));
+        if (!inFixedUpdate) worstUpdateShift = Math.Max(worstUpdateShift, shift.Magnitude);
+        else ahead++;
+        worstFixed = Math.Max(worstFixed, (read + shift - Truth(ut).p).Magnitude);
+        raw.Sample(7, State(ut, Kerbin, read, readV), true, false);
+        fixedRing.Sample(7, State(ut, Kerbin, read + shift, readV), true, false);
+    }
+    var flips = new List<double>();
+    for (int i = 0; i < recorded.Length; i++)
+        if (recorded[i].Ahead != (i == 0 ? 0 : recorded[i - 1].Ahead)) flips.Add(recorded[i].Ut);
+    var rawUts = new List<double>();
+    foreach (var c in raw.Track(7).Chunks) for (int i = 0; i < c.Count; i++) if (c.Items[i].Ut > t0) rawUts.Add(c.Items[i].Ut);
+    double gap = 0;
+    {
+        var t = raw.Track(7);
+        HistoryEntry prev = default; bool have = false;
+        foreach (var c in t.Chunks) for (int i = 0; i < c.Count; i++)
+        {
+            var e = c.Items[i];
+            if (have) gap = Math.Max(gap, (((e.Position - prev.Position) * (1 / (e.Ut - prev.Ut)) - (e.Velocity + prev.Velocity) * 0.5) * (e.Ut - prev.Ut)).Magnitude);
+            prev = e; have = true;
+        }
+    }
+    Console.WriteLine($"     {ahead} of {ticks} ticks rebuilt a turn ahead; read as KSP leaves it: {rawUts.Count} entries, chord off the velocities by up to {gap:F2} m; shifted: {fixedRing.Track(7).EntryCount - 1} entries, {worstFixed:E1} m off");
+    /* A gap of exactly 0.1 s can round either side of the gate's minimum, so a flip may come a tick late. */
+    Check(rawUts.Count == flips.Count && rawUts.Zip(flips, (a, b) => a - b > -1e-6 && a - b < Tick + 1e-6).All(x => x),
+        "read as KSP leaves it, the recorded pattern of rebuilds gives an entry at every flip the Deck recorded, and only there");
+    Check(Near(gap, 3.51, 0.02), "each one a tick of Kerbin's turn from the last, as recorded");
+    Check(worstUpdateShift < 1e-3, "an orbit rebuilt in Update is read as it is");
+    Check(worstFixed < 1e-3, "shifted onto its rebuild, every tick's read is where the craft was");
+    Check(fixedRing.Track(7).EntryCount == 1, "and a craft that keeps to its path adds no entries");
+
+    /* The guard: a tick's turn passes, a position read in the wrong axes does not. */
+    var oneTick = TrackedFrame.Shift(DeRot(t0 + Tick).Rotate(r0), r0, DeRot(t0));
+    Check(Near(oneTick.Magnitude, 3.51, 0.02) && TrackedFrame.Plausible(oneTick, spin, r0, Tick), "a shift of one tick's turn is taken");
+    var swapped = TrackedFrame.Shift(r0, new DVec3(r0.X, r0.Z, r0.Y), DQuat.Identity);
+    Check(!TrackedFrame.Plausible(swapped, spin, r0, Tick), $"a position in swapped axes, {swapped.Magnitude:F0} m off, is refused");
+    Check(!TrackedFrame.Plausible(oneTick * 5, spin, r0, Tick), "as is five ticks' turn");
+    Check(TrackedFrame.Plausible(new DVec3(0.005, 0, 0), default, r0, Tick) && !TrackedFrame.Plausible(new DVec3(1, 0, 0), default, r0, Tick),
+        "a body that does not turn allows rounding and nothing more");
+
+    /* The host reads both sides in world axes: the orbit's z-up read swapped, orbitDriver.pos as KSP leaves it, swizzled back. */
+    string Here([CallerFilePath] string path = "") => path;
+    string host = System.IO.File.ReadAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Here()), "..", "Kerbcast", "LightHistoryHost.cs"));
+    int from = host.IndexOf("private DVec3 RawTrackedShift(", StringComparison.Ordinal);
+    string shiftSrc = from < 0 ? "" : host.Substring(from, host.IndexOf("\n        }\n", from, StringComparison.Ordinal) - from);
+    Check(shiftSrc.Contains("getRelativePositionAtUT(d.lastTrackUT).xzy") && shiftSrc.Contains("D(d.pos)") && !shiftSrc.Contains("d.pos.xzy"),
+        "the shift reads the orbit swapped to world axes and orbitDriver.pos unswapped");
+    Check(shiftSrc.Contains("TrackedFrame.Plausible(") && host.Contains("var shift = RawTrackedShift(v, deRot, out bool plausible);\n            if (plausible) return shift;"),
+        "and applies only a shift the guard passes");
+}
+
 /* ---- Ghosts: a relaunch under an id whose craft ended ---- */
 {
     var h = NewRing();
@@ -879,8 +978,47 @@ PartRecord[] Parts(uint first, int count)
         h.MoveCom(1, 175, 0.1f, 1.2f, 0.3f);
         h.PartLost(1, 11, 180);
         h.SetComposition(1, 180, SaveParts(10), 0, 0, 0);
+        /* A panel opening, one torn off, a variant and an engine, and two cameras, one of them gone and back. */
+        var cam = new object();
+        var again = new object();
+        for (int i = 0; i <= 300; i++)
+        {
+            double ut = 180 + i * 0.05;
+            h.ObservePartState(1, 10, 0, StateChannel.Look, (float)Math.Min(1, Math.Max(0, (ut - 182) / 5)), false, ut);
+            h.ObservePartState(1, 10, 2, StateChannel.Look, i < 100 ? 3 : 5, true, ut);
+            h.ObservePartState(1, 10, 1, StateChannel.EnginePower, i < 50 ? 0 : i < 90 ? (i - 50) / 40f : 1, false, ut);
+            h.ObservePartState(1, 10, 1, StateChannel.EngineState, (float)(i < 50 ? EngineFlags.None : EngineFlags.Ignited), true, ut);
+            h.ObservePartState(3, 12, 0, StateChannel.Look, i < 200 ? 1 : PartStateHistory.Broken, false, ut);
+            h.Aims.Observe(71, cam, ut, i * 0.2f, -i * 0.1f, 60);
+            if (i < 100) h.Aims.Observe(72, cam, ut, 5, 6, 20);
+            else if (i == 100) h.Aims.End(72, cam);
+            else if (i > 200) h.Aims.Observe(72, again, ut, 0, 0, 40);
+        }
         h.Trim(200);
         return h;
+    }
+
+    bool SameState(LightHistory a, LightHistory b, uint pid, uint part, byte module, StateChannel channel, double from, double to)
+    {
+        for (double ut = from; ut <= to; ut += 0.13)
+        {
+            double f = 0, u = 0;
+            var sa = a.TrackFor(pid, ut)?.States;
+            var sb = b.TrackFor(pid, ut)?.States;
+            if (sa == null || sb == null || !sa.TryRead(part, module, channel, ut, out float va, ref f, ref u)
+                || !sb.TryRead(part, module, channel, ut, out float vb, ref f, ref u) || va != vb) return false;
+        }
+        return true;
+    }
+
+    bool SameAim(LightHistory a, LightHistory b, uint camera, double from, double to)
+    {
+        for (double ut = from; ut <= to; ut += 0.13)
+        {
+            bool ha = a.Aims.TryAimAt(camera, ut, out var ca), hb = b.Aims.TryAimAt(camera, ut, out var cb);
+            if (ha != hb || ca.Yaw != cb.Yaw || ca.Pitch != cb.Pitch || ca.Fov != cb.Fov) return false;
+        }
+        return true;
     }
 
     bool Same(LightHistory a, LightHistory b, uint pid, double from, double to)
@@ -906,6 +1044,30 @@ PartRecord[] Parts(uint first, int count)
         $"a save loads back whole ({dst.TrackCount} tracks, {dst.EntryTotal} entries, {bytes.Length} bytes)");
     Check(Same(src, dst, 1, 0, 200) && Same(src, dst, 2, 0, 200) && Same(src, dst, 3, 0, 200),
         "every craft reads the same states and parts at every instant, through the burn");
+    Check(dst.LoadNote == null && SameState(src, dst, 1, 10, 0, StateChannel.Look, 180, 195) && SameState(src, dst, 1, 10, 2, StateChannel.Look, 180, 195)
+        && SameState(src, dst, 1, 10, 1, StateChannel.EnginePower, 180, 195) && SameState(src, dst, 1, 10, 1, StateChannel.EngineState, 180, 195)
+        && SameState(src, dst, 3, 12, 0, StateChannel.Look, 180, 195), "how the parts looked and which engines ran come back");
+    Check(SameAim(src, dst, 71, 175, 195) && SameAim(src, dst, 72, 175, 195) && dst.Aims.TryAimAt(72, 184, out _) && !dst.Aims.TryAimAt(72, 187, out _),
+        "where the cameras pointed comes back, with the stretch no camera was there still empty");
+
+    /* Damage past the tracks, and a section from some later version. */
+    int sections = bytes.AsSpan().LastIndexOf("STAT"u8);
+    var bare = NewRing();
+    Check(bare.Load(bytes.AsSpan(0, sections).ToArray(), 200, out _) && bare.LoadNote == null && bare.EntryTotal == src.EntryTotal
+        && Same(src, bare, 1, 0, 200) && bare.TrackFor(1, 190).States == null && bare.Aims.CameraCount == 0,
+        "a save that ends after the tracks, as earlier versions wrote them, loads with no looks and no aims");
+    var torn = NewRing();
+    Check(torn.Load(bytes.AsSpan(0, sections + 40).ToArray(), 200, out _) && torn.LoadNote != null && torn.EntryTotal == src.EntryTotal && torn.TrackFor(1, 190).States == null,
+        "damage after the tracks drops the looks and aims and keeps the craft");
+    var newer = NewRing();
+    var extra = bytes.Concat(new byte[] { (byte)'N', (byte)'E', (byte)'W', (byte)'!', 3, 0, 0, 0, 1, 2, 3 }).ToArray();
+    Check(newer.Load(extra, 200, out _) && newer.LoadNote == null && SameState(src, newer, 1, 10, 0, StateChannel.Look, 180, 195),
+        "a section this version does not know is skipped");
+    var shipped = NewRing();
+    Check(shipped.Load(LightHistory.FromSaveText(OldSave.Text), 200, out string oldError) && oldError == null && shipped.TrackCount == 2 && shipped.EntryTotal == 6
+        && shipped.TryStateAt(1, 150, out _) && shipped.CompositionAt(1, 150).Parts.Length == 3,
+        $"a save written by version 1.13.2 loads ({oldError})");
+
     /* A piece that broke off with no finite place in its first frame, as the game gave one in a crash. */
     var crash = NewRing();
     crash.Record(1, State(10, Kerbin, new DVec3(123456.789, 0, 0), new DVec3(0, 2000, 0)), HistoryReason.Start);
@@ -1030,8 +1192,12 @@ PartRecord[] Parts(uint first, int count)
     later.SetBodies(bodies);
     later.Load(bytes, 200, out _);
     later.DropRestored();
+    Check(later.Active && later.TrackCount == src.TrackCount,
+        "a save's history held after a load keeps the ring on, so game time passing before the host asks again leaves no gap to drop it for");
+    later.ReleaseRestored();
+    Check(!later.Active && later.TrackCount == 0, "let go with nothing asking for history, the ring turns off empty");
     later.SetLightSpeed(3e5);
-    Check(later.TrackCount == 0, "once game time passed with the ring off, it starts empty");
+    Check(later.TrackCount == 0, "and turning on later starts it empty");
 
     /* The text a ConfigNode carries: cut at `//` as a comment, trimmed, split at the first `=`. */
     string ThroughConfigNode(string text)
@@ -1114,6 +1280,32 @@ PartRecord[] Parts(uint first, int count)
     noBodiesLoaded.Trim(200);
     Check(noBodiesLoaded.FloorUt == loadedFloor && noBodiesLoaded.TryStateAt(1, 100, out _),
         $"a trim before the bodies are known keeps a loaded save's history ({noBodiesLoaded.FloorUt})");
+
+    /* A save written while a mod kept more than the light needs, loaded in a new session that has not asked yet. */
+    var keptSrc = Built();
+    keptSrc.SetKeep(1000);
+    var keptBytes = keptSrc.Save(200, 1 << 20, out double keptFloor);
+    var restarted = NewRing();
+    restarted.SystemDiameterM = 3e10;
+    restarted.SetReservationHeld(true);
+    restarted.Load(keptBytes, 200, out _);
+    double lightOnly = 200 - restarted.LightHorizonS;
+    restarted.Trim(200);
+    restarted.Save(200, 1 << 20, out double heldSaveFloor);
+    Check(restarted.HoldingRestored && restarted.FloorUt == keptFloor && heldSaveFloor == keptFloor && restarted.TryStateAt(1, lightOnly - 1, out _),
+        $"a save's longer history outlives trims and saves until the mod asks again (floor {restarted.FloorUt:F1}, light alone {lightOnly:F1})");
+    restarted.SetKeep(1000);
+    restarted.ReleaseRestored();
+    restarted.Trim(200);
+    Check(!restarted.HoldingRestored && restarted.FloorUt == keptFloor && restarted.TryStateAt(1, lightOnly - 1, out _),
+        "asked again for as much, the mod keeps it all");
+    restarted.SetKeep(0);
+    restarted.Trim(200);
+    Check(restarted.FloorUt >= lightOnly - 1e-6 && !restarted.TryStateAt(1, lightOnly - 1, out _),
+        $"asked for none, the horizon trims it again (floor {restarted.FloorUt:F1})");
+    var emptyLoad = NewRing();
+    emptyLoad.Load(null, 200, out _);
+    Check(!emptyLoad.HoldingRestored, "a save with no history holds nothing");
 
     var slow = new LightHistory();
     slow.SetLightSpeed(5e5);
@@ -1213,6 +1405,895 @@ PartRecord[] Parts(uint first, int count)
     both.Ut = 100.2;
     var surfaceRead = LightHistoryMath.Interpolate(b, both.ToEntry(HistoryReason.Departure), 100.15);
     Check((surfaceRead.AngularVelocity - spin).Magnitude < 1e-12, "between two surface entries the spin is unchanged");
+}
+
+/* ---- Which craft held a part ---- */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    HistoryState At(double ut) => State(ut, Kerbin, r, v);
+    PartRecord[] Both() { var all = new List<PartRecord>(Parts(100, 3)); all.AddRange(Parts(200, 2)); return all.ToArray(); }
+    uint Holder(LightHistory ring, uint part, double ut)
+    {
+        if (!ring.TryHolderAt(part, ut, out var held)) return 0;
+        return held.Part.Pid == part && ring.TryStateAt(held.Track, ut, out _) ? held.CraftPid : uint.MaxValue;
+    }
+
+    var h = NewRing();
+    h.Sample(10, At(0), true, true);
+    h.SetComposition(10, 0, Both(), 0, 3, 0);
+    Check(Holder(h, 201, 5) == 10 && Holder(h, 999, 5) == 0 && Holder(h, 0, 5) == 0, "a part is held by the craft whose parts list it, and an unknown part by none");
+    Check(Holder(h, 201, -1) == 0, "no craft holds a part before its record starts");
+
+    /* Staging at 50, the pieces recorded on the next tick. */
+    h.Split(10, 30, 50);
+    Check(Holder(h, 201, 50) == 10, "at the split, before anything is recorded of the pieces, the parent holds the part");
+    h.SetComposition(10, 50.02, Parts(100, 3), 0, 2, 0);
+    h.SetComposition(30, 50.02, Parts(200, 2), 0, 1, 0);
+    Check(Holder(h, 201, 50.03) == 10, "the parent answers while the new craft has parts but no state");
+    h.PartsChanged(30, At(50.06));
+    Check(Holder(h, 201, 50.03) == 10 && Holder(h, 201, 50.06) == 30 && Holder(h, 201, 60) == 30, "the new craft answers from its first state on");
+    Check(Holder(h, 101, 60) == 10 && Holder(h, 201, 49) == 10, "what stayed is still the parent's, and the past is unchanged");
+    Check(h.CameOff(30, 10) && !h.CameOff(10, 30) && !h.CameOff(30, 30), "the new craft came off its parent, not the other way round");
+
+    /* A piece of the piece, both splits inside one tick. */
+    h.Split(30, 31, 70);
+    h.Split(31, 32, 70);
+    h.SetComposition(30, 70.02, Parts(200, 1), 0, 0, 0);
+    h.SetComposition(32, 70.04, Parts(201, 1), 0, 0, 0);
+    h.PartsChanged(32, At(70.04));
+    Check(Holder(h, 201, 70.03) == 30 && Holder(h, 201, 70.04) == 32 && h.CameOff(32, 10), "two splits in one tick still reach back to the craft that carried the part");
+
+    /* Dock 32 into 10 at 80, recorded a tick later. */
+    h.Merge(32, 10, 80);
+    var docked = new List<PartRecord>(Parts(100, 3)); docked.AddRange(Parts(201, 1));
+    h.SetComposition(10, 80.02, docked.ToArray(), 0, 4, 0);
+    h.PartsChanged(10, At(80.02));
+    Check(Holder(h, 201, 80) == 32 && Holder(h, 201, 80.01) == 10 && Holder(h, 201, 80.02) == 10, "a docked part goes from its own craft to the survivor with no gap");
+
+    /* Undock at 90 under the id it had before, whose first life ended at the dock. */
+    h.Split(10, 32, 90);
+    h.SetComposition(10, 90.02, Parts(100, 3), 0, 2, 0);
+    h.SetComposition(32, 90.02, Parts(201, 1), 0, 0, 0);
+    h.PartsChanged(32, At(90.02));
+    Check(Holder(h, 201, 90.01) == 10 && Holder(h, 201, 95) == 32 && Holder(h, 201, 75) == 32 && Holder(h, 201, 85) == 10, "an id used again names the right life of the craft at each instant");
+    h.TryHolderAt(201, 75, out var first);
+    h.TryHolderAt(201, 95, out var second);
+    Check(first.Track != second.Track && first.Track.IsGhost && !second.Track.IsGhost, "each life is its own track");
+
+    /* The part dies with its craft. */
+    h.PartLost(32, 201, 100);
+    h.Destroyed(32, 100, h.Generation);
+    Check(Holder(h, 201, 100) == 32 && Holder(h, 201, 100.01) == 0, "a part that died is held up to that instant and by none after");
+
+    h.TryHolderAt(201, 95, out _);
+    long bytes = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 1000; i++) h.TryHolderAt(201, 95, out _);
+    Check(GC.GetAllocatedBytesForCurrentThread() - bytes == 0, "asking again allocates nothing");
+    h.Rewind(85);
+    Check(Holder(h, 201, 85) == 10 && Holder(h, 201, 75) == 32, "after going back in time the part is where it was then");
+    h.Rewind(60);
+    Check(Holder(h, 201, 60) == 30 && Holder(h, 201, 75) == 30, "and a dock that never happened holds nothing");
+
+    /*
+     * A craft breaking up: it ends at the instant its pieces come off, with
+     * the one part that broke lost, and each piece's record starts a tick or
+     * two later. A camera on a piece is held at every instant in between.
+     */
+    {
+        var up = NewRing();
+        up.Sample(40, At(0), true, true);
+        up.SetComposition(40, 0, Parts(300, 4), 0, 3, 0);
+        up.Split(40, 41, 30);
+        up.PartLost(40, 300, 30);
+        up.Destroyed(40, 30, up.Generation);
+        up.SetComposition(41, 30.02, Parts(301, 3), 0, 2, 0);
+        up.PartsChanged(41, At(30.02));
+        /* Its centre of mass moves at the instant it ends, as fuel lines break. */
+        up.MoveCom(41, 30.04, 0, 3, 0);
+        up.Split(41, 42, 30.04);
+        up.Destroyed(41, 30.04, up.Generation);
+        up.SetComposition(42, 30.06, Parts(302, 2), 0, 1, 0);
+        up.PartsChanged(42, At(30.06));
+        int blank = 0;
+        for (double t = 29.99; t <= 30.1; t += 0.001)
+        {
+            if (!up.TryHolderAt(303, t, out var held) || held.Part.Pid != 303
+                || !up.TryStateAt(held.Track, Math.Max(t, held.Track.StartUt), out _)) blank++;
+        }
+        Check(blank == 0 && Holder(up, 303, 30) == 40 && Holder(up, 303, 30.03) == 41 && Holder(up, 303, 30.08) == 42,
+            $"a part on a craft that breaks up is held at every instant, by each piece from its first state as it comes off ({blank} blank)");
+        Check(Holder(up, 300, 30) == 40 && Holder(up, 300, 30.01) == 0, "and the part that broke is held by none after");
+    }
+
+    var lost = NewRing();
+    lost.Sample(10, At(0), true, true);
+    lost.SetComposition(10, 0, Parts(100, 3), 0, 2, 0);
+    lost.PartLost(10, 102, 20);
+    Check(Holder(lost, 102, 20) == 10 && Holder(lost, 102, 20.01) == 0 && Holder(lost, 101, 20.01) == 10, "a part lost from a craft that flies on ends when it died, not when the craft was next recorded");
+
+    var trimmed = NewRing();
+    for (int i = 0; i <= 3000; i++) trimmed.Sample(10, At(i), true, true);
+    trimmed.SetComposition(10, 3000, Parts(100, 3), 0, 2, 0);
+    trimmed.Trim(3000);
+    Check(Holder(trimmed, 100, trimmed.FloorUt - 1) == 0 && Holder(trimmed, 100, 3000) == 10, "nothing is held before the ring's floor");
+}
+
+/* ---- A change of parts moves the centre of mass in one step ---- */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0); var jump = new DVec3(0, 0, 8);
+    DVec3 Path(double ut)
+    {
+        LightHistoryMath.Kepler(r, v, MuKerbin, ut, out var p, out _);
+        return p;
+    }
+    HistoryState On(double ut, DVec3 offset)
+    {
+        LightHistoryMath.Kepler(r, v, MuKerbin, ut, out var p, out var u);
+        return State(ut, Kerbin, p + offset, u);
+    }
+    var h = NewRing();
+    h.SetComposition(1, 0, Parts(1, 3), 0, 2, 0);
+    h.Sample(1, On(0, default), true, true);
+    h.Sample(1, On(0.98, default), true, true);
+    h.Sample(1, On(1.0, default), true, true);
+    long before = h.EntriesWritten;
+    h.SetComposition(1, 1.02, Parts(1, 2), 0, 1, 0);
+    h.PartsChanged(1, On(1.02, jump));
+    Check(h.EntriesWritten == before + 2, "the old centre of mass is closed and the new one opened, inside the gate's rate cap");
+    h.TryStateAt(1, 1.0199, out var old);
+    h.TryStateAt(1, 1.02, out var now);
+    h.TryStateAt(1, 0.5, out var half);
+    Check((old.Position - Path(1.0199)).Magnitude < 0.01 && (half.Position - Path(0.5)).Magnitude < 0.01, "up to the change the craft reads about its old centre of mass");
+    Check((now.Position - Path(1.02) - jump).Magnitude < 0.01, "and from the change on about its new one");
+    Check(!h.Sample(1, On(1.02, jump), true, true), "the same tick's sample adds nothing");
+    h.PartsChanged(1, On(1.02, jump * 2));
+    h.TryStateAt(1, 1.02, out now);
+    Check((now.Position - Path(1.02) - jump * 2).Magnitude < 0.01 && h.Track(1).Last.Ut == 1.02, "a second change at one instant replaces the first");
+    h.TryStateAt(1, 1.0199, out old);
+    Check((old.Position - Path(1.0199)).Magnitude < 0.01, "and leaves the old centre of mass alone");
+
+    var fresh = NewRing();
+    fresh.PartsChanged(5, On(3, default));
+    Check(fresh.Track(5).EntryCount == 1 && fresh.Track(5).Last.Reason == HistoryReason.Start, "a craft's first state is its start");
+}
+
+/* ---- The host never records a dead craft's parts ---- */
+{
+    string Here([CallerFilePath] string path = "") => path;
+    string host = System.IO.File.ReadAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Here()), "..", "Kerbcast", "LightHistoryHost.cs"));
+    string Body(string from)
+    {
+        int start = host.IndexOf(from, StringComparison.Ordinal);
+        return start < 0 ? "" : host.Substring(start, host.IndexOf("\n        }\n", start, StringComparison.Ordinal) - start);
+    }
+    string changed = Body("private void TakeChangedCompositions("), tick = Body("private void Tick()");
+    Check(changed.Contains("!Recordable(v) || Lingering(v)") && tick.Contains("if (!Recordable(v)) continue;")
+        && host.Contains("bool Recordable(Vessel v) => v != null && v.state != Vessel.State.DEAD"), "changed parts are recorded under the same dead-craft check as states");
+    int taken = tick.IndexOf("TakeChangedCompositions(", StringComparison.Ordinal);
+    Check(taken >= 0 && taken < tick.IndexOf("SampleVessel(", StringComparison.Ordinal),
+        "and before the tick's samples, which would overwrite the last one about the old centre of mass");
+}
+
+/* ---- craft at rest on a body ---- */
+{
+    var spin = new DVec3(0, 0, 2.9e-4);
+    HistoryState Ground(double ut, double up, double along) => new HistoryState
+    {
+        Ut = ut, Body = Kerbin, Kind = HistoryKind.Surface,
+        Position = DQuat.FromRotationVector(spin * ut).Rotate(DQuat.FromRotationVector(new DVec3(0, 0, along / 600000)).Rotate(new DVec3(600000 + up, 0, 0))),
+        Velocity = default, Attitude = DQuat.FromRotationVector(spin * ut), AngularVelocity = spin,
+    };
+    HistoryState WithSpin(HistoryState s) { s.Velocity = DVec3.Cross(s.AngularVelocity, s.Position); return s; }
+
+    /* Dropped 0.8 m onto its legs, settling with a 2 s time constant. */
+    var settle = NewRing();
+    double worst = 0;
+    for (int i = 0; i <= 50 * 60; i++) settle.Sample(1, WithSpin(Ground(i * 0.02, 0.8 * Math.Exp(-i * 0.01), 0)), true, true);
+    foreach (double ut in new[] { 20.0, 30, 45, 60 })
+    {
+        settle.TryStateAt(1, ut, out var s);
+        worst = Math.Max(worst, (s.Position - Ground(ut, 0.8 * Math.Exp(-ut * 0.5), 0).Position).Magnitude);
+    }
+    Check(worst <= LightHistoryMath.SurfaceToleranceM + 0.001, $"a craft that settled is within 5 cm of the ground it rests on ({worst:F3} m, {settle.EntryTotal} entries)");
+    long rested = settle.EntryTotal;
+    for (int i = 1; i <= 50 * 600; i++) settle.Sample(1, WithSpin(Ground(60 + i * 0.02, 0, 0)), true, true);
+    Check(settle.EntryTotal - rested <= 1, $"at rest it adds nothing ({settle.EntryTotal - rested} entries in 10 min)");
+
+    foreach (double speed in new[] { 0.5, 5.0, 30.0 })
+    {
+        var rover = NewRing();
+        var bumps = new Random(3);
+        for (int i = 0; i <= 50 * 120; i++) rover.Sample(1, WithSpin(Ground(i * 0.02, 0.1 * bumps.NextDouble(), speed * i * 0.02)), true, true);
+        double rate = rover.EntryTotal / 120.0;
+        Check(rate <= 1 / LightHistoryMath.MinIntervalS + 0.1, $"a rover at {speed} m/s keeps to the 10 Hz cap ({rate:F1} entries a second)");
+    }
+}
+
+/* ---- fuel moving about in a craft at rest ---- */
+{
+    var landed = NewRing();
+    landed.Record(1, new HistoryState { Ut = 0, Body = Kerbin, Kind = HistoryKind.Surface, Position = new DVec3(600000, 0, 0), Attitude = DQuat.Identity }, HistoryReason.Start);
+    landed.SetComposition(1, 0, new[] { new PartRecord { Pid = 10, Name = "a", Qw = 1, RadiusM = 1 } }, 0, 0, 0);
+    Check(!landed.MoveCom(1, 5, 0, 0.01f, 0) && landed.MoveCom(1, 10, 0, 0.05f, 0) && landed.CompositionAt(1, 11).ComY == 0.05f && landed.CompositionAt(1, 9).ComY == 0,
+        "on a surface a centre of mass that moves 5 cm is followed, 1 cm is not");
+
+    /* A craft on the pad whose centre of mass was first taken as its root (before KSP worked it out) has it taken again at rest, with an entry of its own. */
+    var pad = NewRing();
+    var spin = new DVec3(0, 0, 2.9e-4);
+    HistoryState Resting(double ut) => new HistoryState
+    {
+        Ut = ut, Body = Kerbin, Kind = HistoryKind.Surface, AngularVelocity = spin,
+        Position = DQuat.FromRotationVector(spin * ut).Rotate(new DVec3(600003, 0, 0)), Attitude = DQuat.FromRotationVector(spin * ut),
+    };
+    pad.Record(1, Resting(0), HistoryReason.Start);
+    pad.SetComposition(1, 0, new[] { new PartRecord { Pid = 10, Name = "a", Qw = 1, RadiusM = 1 } }, 0, 0, 0);
+    for (int i = 1; i <= 100; i++) pad.Sample(1, Resting(i * 0.02), true, true);
+    long padEntries = pad.EntryTotal;
+    /* The tick's own sample comes first, as LightHistoryHost.SampleVessel takes it. */
+    pad.Sample(1, Resting(2.02), true, true);
+    Check(pad.MoveCom(1, 2.02, -3, 0, 0), "a centre of mass 3 m from the one first taken is followed at rest");
+    pad.PartsChanged(1, Resting(2.02));
+    DVec3 RootAt(double ut)
+    {
+        pad.TryStateAt(1, ut, out var s);
+        var c = pad.CompositionAt(1, ut);
+        return s.Position - s.Attitude.Rotate(new DVec3(c.ComX, c.ComY, c.ComZ));
+    }
+    var trueRoot = DQuat.FromRotationVector(spin * 30).Rotate(new DVec3(600006, 0, 0));
+    Check(pad.EntryTotal == padEntries + 1 && (RootAt(30) - trueRoot).Magnitude < 0.01 && pad.CompositionAt(1, 1).ComX == 0,
+        $"so the craft is drawn where it stands from then on ({(RootAt(30) - trueRoot).Magnitude:F3} m off), with one entry more, and before then as it was recorded");
+}
+
+/* ---- Parts changing on a craft at rest ---- */
+{
+    var spin = new DVec3(0, 0, 2.9e-4);
+    HistoryState Ground(double ut, double up)
+    {
+        var at = DQuat.FromRotationVector(spin * ut).Rotate(new DVec3(600000 + up, 0, 0));
+        return new HistoryState { Ut = ut, Body = Kerbin, Kind = HistoryKind.Surface, Position = at, Velocity = DVec3.Cross(spin, at), Attitude = DQuat.FromRotationVector(spin * ut), AngularVelocity = spin };
+    }
+    double Off(LightHistory ring, double ut, double up) => ring.TryStateAt(1, ut, out var s) ? (s.Position - Ground(ut, up).Position).Magnitude : 999;
+
+    /* It loses its top at 10, which drops its centre of mass by 30 cm: over the surface tolerance and far under the 1 m one. */
+    var h = NewRing();
+    h.SetComposition(1, 0, Parts(1, 3), 0, 2, 0);
+    for (int i = 0; i < 500; i++) h.Sample(1, Ground(i * 0.02, 0.3), true, true);
+    h.SetComposition(1, 10, Parts(1, 2), 0, 1.7f, 0);
+    h.PartsChanged(1, Ground(10, 0));
+    long changed = h.EntryTotal;
+    for (int i = 500; i <= 3000; i++) h.Sample(1, Ground(i * 0.02, 0), true, true);
+    Check(changed == 3 && h.EntryTotal == changed, $"a craft at rest that loses a part takes its two entries and no more ({changed}, then {h.EntryTotal})");
+    Check(Off(h, 9.99, 0.3) < 0.001 && Off(h, 10, 0) < 0.001 && Off(h, 40, 0) < 0.001, "it stands about its old centre of mass up to that instant and about its new one from it");
+    Check(h.CompositionAt(1, 9.99).ComY == 2 && h.CompositionAt(1, 10).ComY == 1.7f, "and its parts hang from the same two points, so the ones that stay do not move");
+
+    /* Then it settles onto its legs from 0.8 m: the limit counts from the entries the change took. */
+    var drop = NewRing();
+    drop.SetComposition(1, 0, Parts(1, 3), 0, 2, 0);
+    for (int i = 0; i < 500; i++) drop.Sample(1, Ground(i * 0.02, 0.8), true, true);
+    drop.SetComposition(1, 10, Parts(1, 2), 0, 2, 0);
+    drop.PartsChanged(1, Ground(10, 0.8));
+    double Up(double ut) => 0.8 * Math.Exp(-(ut - 10) * 0.5);
+    var at = new List<double>();
+    for (int i = 501; i <= 3000; i++) if (drop.Sample(1, Ground(i * 0.02, Up(i * 0.02)), true, true)) at.Add(i * 0.02);
+    bool spaced = at.Count > 1 && at[0] - 10 >= LightHistoryMath.SurfaceIntervalS - 1e-9;
+    for (int i = 1; i < at.Count; i++) spaced &= at[i] - at[i - 1] >= LightHistoryMath.SurfaceIntervalS - 1e-9;
+    double worst = 0;
+    for (double ut = 20; ut <= 60; ut += 0.5) worst = Math.Max(worst, Off(drop, ut, Up(ut)));
+    Check(spaced && worst <= LightHistoryMath.SurfaceToleranceM + 0.001, $"settling after the change keeps to 2 entries a second and ends within 5 cm ({at.Count} entries, {worst:F3} m)");
+
+    /* A part a second falling off a wreck costs two entries each, on top of the limit. */
+    var wreck = NewRing();
+    for (int n = 0; n < 20; n++)
+    {
+        wreck.SetComposition(1, n, Parts(1, 30 - n), 0, 30 - n, 0);
+        wreck.PartsChanged(1, Ground(n, 0.1 * (20 - n)));
+        for (int i = 1; i < 50; i++) wreck.Sample(1, Ground(n + i * 0.02, 0.1 * (20 - n)), true, true);
+    }
+    Check(wreck.EntryTotal == 39, $"a wreck shedding a part a second takes two entries for each ({wreck.EntryTotal})");
+    bool still = true;
+    for (int n = 0; n < 20; n++) still &= Off(wreck, n + 0.99, 0.1 * (20 - n)) < 0.001 && Off(wreck, n, 0.1 * (20 - n)) < 0.001;
+    Check(still, "and reads right on both sides of every change");
+}
+
+/* ---- How a part looked, followed from craft to craft ---- */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    HistoryState At(double ut) => State(ut, Kerbin, r, v);
+    PartRecord[] With(params PartRecord[][] sets) { var all = new List<PartRecord>(); foreach (var set in sets) all.AddRange(set); return all.ToArray(); }
+    double Look(LightHistory ring, uint part, double ut) => ring.TryPartStateAt(part, 0, StateChannel.Look, ut, out float look) ? Math.Round(look, 3) : -1;
+    double Power(LightHistory ring, uint part, double ut) => ring.TryPartStateAt(part, 1, StateChannel.EnginePower, ut, out float power) ? Math.Round(power, 3) : -1;
+    /* A stand-in reads by craft, from the craft that has the part in its parts then. */
+    double ByCraft(LightHistory ring, uint pid, uint part, double ut)
+    {
+        double from = 0, until = 0;
+        var states = ring.TrackFor(pid, ut)?.States;
+        return states != null && states.TryRead(part, 0, StateChannel.Look, ut, out float look, ref from, ref until) ? Math.Round(look, 3) : -1;
+    }
+
+    var h = NewRing();
+    h.Sample(10, At(0), true, true);
+    h.SetComposition(10, 0, With(Parts(100, 2), Parts(200, 2)), 0, 0, 0);
+    /* Part 200's panel opens from 20 to 30; 201 burns at 0.8 until it is staged off. */
+    for (int i = 0; i <= 199; i++)
+    {
+        double ut = i * 0.25;
+        h.ObservePartState(10, 200, 0, StateChannel.Look, (float)Math.Min(1, Math.Max(0, (ut - 20) / 10)), i == 0, ut);
+        h.ObservePartState(10, 100, 0, StateChannel.Look, 0, i == 0, ut);
+        h.ObservePartState(10, 201, 1, StateChannel.EnginePower, 0.8f, i == 0, ut);
+    }
+    h.Split(10, 30, 50);
+    h.SetComposition(10, 50.02, Parts(100, 2), 0, 0, 0);
+    h.SetComposition(30, 50.02, Parts(200, 2), 0, 0, 0);
+    h.PartsChanged(30, At(50.02));
+    Check(Look(h, 200, 25) == 0.5 && Look(h, 200, 49.99) == 1 && Look(h, 200, 50.01) == 1 && Look(h, 200, 50.02) == 1 && Look(h, 200, 70) == 1,
+        "a panel reads the same just before and just after its part is staged off, before anything has looked at the new craft");
+    Check(ByCraft(h, 30, 200, 50.02) == 1 && Power(h, 201, 50.03) == 0.8 && Power(h, 201, 49) == 0.8, "and so does the new craft's own record, engines included");
+    Check(!h.Track(30).States.Lines.ContainsKey(PartStateHistory.KeyOf(100, 0, StateChannel.Look)), "a part that stayed is not copied to it");
+
+    /* On its own it closes again, then docks back. */
+    for (int i = 0; i <= 100; i++) h.ObservePartState(30, 200, 0, StateChannel.Look, (float)Math.Max(0, 1 - i * 0.02), i == 0, 60 + i * 0.1);
+    h.ObservePartState(30, 200, 0, StateChannel.Look, 0, false, 79.9);
+    h.Merge(30, 10, 80);
+    h.SetComposition(10, 80.02, With(Parts(100, 2), Parts(200, 2)), 0, 0, 0);
+    h.PartsChanged(10, At(80.02));
+    Check(Look(h, 200, 65) == 0 && Look(h, 200, 62.5) == 0.5 && Look(h, 200, 80) == 0, "what it did on its own is read from its own craft");
+    Check(Look(h, 200, 80.01) == 0 && Look(h, 200, 80.02) == 0 && ByCraft(h, 10, 200, 80.02) == 0,
+        "docked back it is as it was when it docked, not as it was when it first left");
+    Check(Look(h, 200, 40) == 1 && Look(h, 200, 49.99) == 1 && Look(h, 200, 25) == 0.5, "and the time before it left is unchanged");
+
+    /* Undocks at 90 under the id its first life had, is looked at late, and is destroyed at 100. */
+    h.ObservePartState(10, 200, 0, StateChannel.Look, 0, true, 80.02);
+    h.ObservePartState(10, 200, 0, StateChannel.Look, 0.5f, true, 85);
+    h.ObservePartState(10, 200, 0, StateChannel.Look, 0.5f, false, 89.9);
+    h.Split(10, 30, 90);
+    h.SetComposition(10, 90.02, Parts(100, 2), 0, 0, 0);
+    h.SetComposition(30, 90.02, Parts(200, 2), 0, 0, 0);
+    h.PartsChanged(30, At(90.02));
+    Check(Look(h, 200, 90.01) == 0.5 && Look(h, 200, 90.02) == 0.5 && ByCraft(h, 30, 200, 90.02) == 0.5 && Look(h, 200, 65) == 0,
+        "an id used again gives each life its own looks");
+    h.ObservePartState(30, 200, 0, StateChannel.Look, PartStateHistory.Broken, true, 95);
+    h.PartLost(30, 200, 100);
+    h.Destroyed(30, 100, h.Generation);
+    h.ObservePartState(30, 200, 0, StateChannel.Look, 0, true, 101);
+    Check(Look(h, 200, 94) == 0.5 && Look(h, 200, 100) == 2 && Look(h, 200, 100.01) == -1, "a destroyed craft's looks read up to its end, with nothing after");
+
+    /* The same through a save, a trim and a rewind. */
+    foreach (double ut in new[] { 101.0, 85.0 })
+    {
+        var again = NewRing();
+        bool ok = again.Load(h.Save(101, 1 << 20, out _), ut, out _) && again.LoadNote == null;
+        for (double at = 0; at <= ut; at += 0.01)
+        {
+            double a = Math.Round(at, 2);
+            ok &= Look(again, 200, a) == Look(h, 200, a) && Power(again, 201, a) == Power(h, 201, a);
+        }
+        Check(ok, $"all of it reads the same from a save loaded at {ut}");
+    }
+    double horizon = h.HorizonS;
+    h.Sample(10, At(94 + horizon), true, true);
+    h.Trim(94 + horizon);
+    Check(h.FloorUt == 94 && Look(h, 200, 94) == 0.5 && Look(h, 200, 100) == 2, "a destroyed craft keeps its looks for as long as the ring keeps the craft");
+    h.Trim(101 + horizon);
+    Check(Look(h, 200, 100) == -1 && h.Track(30) == null, "and loses both together");
+
+    var back = NewRing();
+    back.Sample(10, At(0), true, true);
+    back.SetComposition(10, 0, Parts(200, 2), 0, 0, 0);
+    back.ObservePartState(10, 200, 0, StateChannel.Look, 1, true, 0);
+    back.Split(10, 30, 50);
+    back.SetComposition(30, 50.02, Parts(200, 2), 0, 0, 0);
+    back.PartsChanged(30, At(50.02));
+    back.Rewind(45);
+    Check(Look(back, 200, 45) == 1 && back.TryHolderAt(200, 45, out var whole) && whole.CraftPid == 10 && back.Track(30) == null, "after going back past a split the part is on its old craft, as it looked there");
+
+    /* Two docks before anything is recorded of the craft in the middle. */
+    var chain = NewRing();
+    foreach (uint pid in new uint[] { 1, 2, 3 })
+    {
+        chain.Sample(pid, At(0), true, true);
+        chain.SetComposition(pid, 0, Parts(pid * 100, 1), 0, 0, 0);
+    }
+    chain.ObservePartState(3, 300, 0, StateChannel.Look, 1, true, 5);
+    chain.Merge(3, 2, 10);
+    chain.Merge(2, 1, 10);
+    chain.SetComposition(1, 10.02, With(Parts(100, 1), Parts(200, 1), Parts(300, 1)), 0, 0, 0);
+    Check(ByCraft(chain, 1, 300, 10.02) == 1, "a part that came through two docks at once keeps its look");
+
+    /* A relaunch from the same craft file: the part ids are the old craft's, and nothing else is. */
+    var relaunch = NewRing();
+    relaunch.Sample(1, At(0), true, true);
+    relaunch.SetComposition(1, 0, Parts(200, 2), 0, 0, 0);
+    relaunch.ObservePartState(1, 200, 0, StateChannel.Look, 1, true, 0);
+    relaunch.Destroyed(1, 10, relaunch.Generation);
+    relaunch.Sample(2, At(20), true, true);
+    relaunch.SetComposition(2, 20, Parts(200, 2), 0, 0, 0);
+    Check(Look(relaunch, 200, 5) == 1 && Look(relaunch, 200, 20) == -1, "a craft that merely uses the same part ids starts with no looks");
+
+    long bytes = chain.Bytes;
+    chain.Trim(chain.HorizonS - 1);
+    Check(chain.FloorUt == -1 && chain.Bytes == bytes, "looks brought along are counted when added as they are when recounted");
+}
+
+/* A leg's suspension settles under the craft's weight, by places that need not lie between 0 and 1. */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(10, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(10, 0, Parts(200, 2), 0, 0, 0);
+    for (int i = 0; i <= 40; i++)
+    {
+        double ut = i * 0.25;
+        float z = (float)(-1.5 + Math.Min(1, ut / 5) * 0.6);
+        h.ObservePartState(10, 200, 1, StateChannel.SuspensionX, 0, i == 0, ut);
+        h.ObservePartState(10, 200, 1, StateChannel.SuspensionY, -0.12f, i == 0, ut);
+        h.ObservePartState(10, 200, 1, StateChannel.SuspensionZ, z, i == 0, ut);
+    }
+    double Z(LightHistory ring, double ut) => ring.TryPartStateAt(200, 1, StateChannel.SuspensionZ, ut, out float z) ? Math.Round(z, 3) : double.NaN;
+    var line = h.Track(10).States.Lines[PartStateHistory.KeyOf(200, 1, StateChannel.SuspensionZ)];
+    Check(Z(h, 0) == -1.5 && Z(h, 2.5) == -1.2 && Z(h, 9) == -0.9 && line.Count <= 4, "a suspension settling is a slope between few corners, read part way along it");
+    var again = NewRing();
+    Check(again.Load(h.Save(10, 1 << 20, out _), 10, out _) && again.LoadNote == null && Z(again, 2.5) == -1.2
+        && again.TryPartStateAt(200, 1, StateChannel.SuspensionY, 5, out float y) && Math.Abs(y + 0.12) < 1e-6, "and comes back from a save");
+
+    /* A landing leg's suspensionPos as a save holds it, which ConfigNode.ParseVector3's float.Parse throws on. */
+    const string SavedLeg = "(-1.03413947E-06, -0.120110095, -0.528138638)";
+    bool threw = false;
+    try
+    {
+        var pieces = SavedLeg.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        float.Parse(pieces[0], System.Globalization.CultureInfo.InvariantCulture);
+    }
+    catch (FormatException) { threw = true; }
+    Check(threw && SavedVector.TryParse(SavedLeg, out float lx, out float ly, out float lz)
+        && Math.Abs(lx + 1.03413947e-6) < 1e-12 && Math.Abs(ly + 0.120110095) < 1e-7 && Math.Abs(lz + 0.528138638) < 1e-7,
+        "a saved leg's place in brackets is read, as ConfigNode.ParseVector3 could not");
+    Check(SavedVector.TryParse("-7.19303372E-08, 0, 0.362444162", out _, out _, out float cz) && Math.Abs(cz - 0.362444162) < 1e-7
+        && SavedVector.TryParse("1,2,3", out _, out _, out _), "and so is one written as ConfigNode writes a vector");
+    bool none = true;
+    foreach (string bad in new[] { null, "", "()", "(1, 2)", "(1, 2, 3, 4)", "(NaN, 0, 0)", "(1, Infinity, 0)", "(1,5, 2,5, 3,5)", "(a, b, c)" })
+        none &= !SavedVector.TryParse(bad, out float bx, out float by, out float bz) && bx == 0 && by == 0 && bz == 0;
+    Check(none, "an empty, short, long, not finite, comma-decimal or garbled place is no place, and throws nothing");
+}
+
+/* An engine's shroud is on while something hangs below it and it has not been jettisoned, and the record keeps it as it was at each instant. */
+{
+    Check(ShroudLook.IsShown(false, false, false, true) && !ShroudLook.IsShown(false, false, false, false),
+        "a shroud shows with a part on its bottom node, and not on an engine with nothing below");
+    Check(!ShroudLook.IsShown(true, false, false, true) && !ShroudLook.IsShown(false, true, false, true),
+        "jettisoned, or hidden in the editor, it stays off whatever is attached");
+    Check(ShroudLook.IsShown(false, false, true, false) && !ShroudLook.IsShown(true, false, true, false),
+        "a module that ignores nodes shows its panels until they are jettisoned");
+    Check(ShroudLook.IsShown(ShroudLook.Of(false, false, false, true)) && !ShroudLook.IsShown(ShroudLook.Of(false, false, false, false)),
+        "and its recorded look reads back the same");
+
+    /* A decoupler below until staging at 30 jettisons the shroud. */
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(6, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(6, 0, Parts(60, 2), 0, 0, 0);
+    for (int i = 0; i <= 200; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        h.ObservePartState(6, 60, 4, StateChannel.Look, ShroudLook.Of(ut >= 30, false, false, ut < 30), true, ut);
+    }
+    bool Shown(LightHistory ring, double ut) => ring.TryPartStateAt(60, 4, StateChannel.Look, ut, out float look) && ShroudLook.IsShown(look);
+    Check(Shown(h, 5) && Shown(h, 29.9) && !Shown(h, 30.1) && !Shown(h, 50), "on until the staging, off at once after it");
+    Check(h.Track(6).States.Lines[PartStateHistory.KeyOf(60, 4, StateChannel.Look)].Count <= 4, "a shroud's life is a few corners");
+    var again = NewRing();
+    Check(again.Load(h.Save(50, 1 << 20, out _), 50, out _) && again.LoadNote == null && Shown(again, 10) && !Shown(again, 40), "and comes back from a save");
+}
+
+/* A launch clamp stands its tower on the ground: the stretch and the turn the game gave it are kept, and its arm is held until it lets go. */
+{
+    Check(ClampLook.ScaleOf(12.5f, 2.5f) == 5f && ClampLook.ScaleOf(3f, 0f) == 1f && ClampLook.ScaleOf(3f, -1f) == 1f
+        && ClampLook.ScaleOf(3f, float.PositiveInfinity) == 1f && ClampLook.ScaleOf(float.NaN, 2f) == 1f,
+        "the girder stretches by the height over its unstretched length, and not at all when that length is unknown");
+    Check(ClampLook.Of(true, 0.7f) == ClampLook.Held && ClampLook.Of(false, 0.4f) == 0.4f && ClampLook.Of(false, 3f) == 1f
+        && ClampLook.Of(false, -1f) == 0f && ClampLook.Of(false, float.NaN) == ClampLook.Held,
+        "the arm's clip is held at its start while the clamp holds a craft, and runs to its end once it lets go");
+
+    bool Same(float x, float y, float z, float w)
+    {
+        ClampLook.Recorded(x, y, z, w, out float rx, out float ry, out float rz);
+        if (!ClampLook.TryTurn(ref rx, ref ry, ref rz, out float rw)) return false;
+        float dot = Math.Abs(rx * x + ry * y + rz * z + rw * w);
+        return rw >= 0 && Math.Abs(dot - 1) < 1e-5;
+    }
+    float h = (float)Math.Sqrt(0.5);
+    Check(Same(0, 0, 0, 1) && Same(0, h, 0, h) && Same(0, -h, 0, -h) && Same(0.5f, -0.5f, 0.5f, -0.5f) && Same(1, 0, 0, 0)
+        && Same(0.1825742f, 0.3651484f, 0.5477226f, -0.7302967f),
+        "a tower's turn comes back from its three recorded numbers, whichever sign the game gave it");
+    float bx = 0.8f, by = 0.8f, bz = 0f;
+    float nx = 0.6f, ny = 0.8f, nz = 0.00001f;
+    Check(!ClampLook.TryTurn(ref bx, ref by, ref bz, out _) && ClampLook.TryTurn(ref nx, ref ny, ref nz, out float nw) && nw == 0
+        && Math.Abs(nx * nx + ny * ny + nz * nz - 1) < 1e-6,
+        "three numbers too long for a turn are none, and one a rounding long is a half turn");
+
+    Check(ClampLook.TryParseTurn("-0.0218096674,0.706770182,0.0218096674,0.706770182", out float tx, out float ty, out float tz, out float tw)
+        && Math.Abs(tx + 0.0218096674f) < 1e-7 && Math.Abs(ty - 0.706770182f) < 1e-7 && Math.Abs(tz - 0.0218096674f) < 1e-7 && Math.Abs(tw - 0.706770182f) < 1e-7,
+        "a saved tower's turn is read as KSPUtil.WriteQuaternion writes it");
+    bool noTurn = true;
+    foreach (string bad in new[] { null, "", "0,0,1", "0,0,0,1,0", "0,NaN,0,1", "0,0,Infinity,1", "a,b,c,d" })
+        noTurn &= !ClampLook.TryParseTurn(bad, out float px, out float py, out float pz, out float pw) && px == 0 && py == 0 && pz == 0 && pw == 1;
+    Check(noTurn, "a missing, short, long, not finite or garbled turn is the identity, and throws nothing");
+
+    /* Four looks a second from the pad: held until 30, then let go over a second. */
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var ring = NewRing();
+    ring.Sample(7, State(0, Kerbin, r, v), true, true);
+    ring.SetComposition(7, 0, Parts(70, 2), 0, 0, 0);
+    ClampLook.Recorded(0.1825742f, 0.3651484f, 0.5477226f, -0.7302967f, out float cx, out float cy, out float cz);
+    for (int i = 0; i <= 160; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        bool holding = ut < 30;
+        ring.ObservePartState(7, 70, 2, StateChannel.Look, ClampLook.Of(holding, (float)(ut - 30)), holding, ut);
+        ring.ObservePartState(7, 70, 2, StateChannel.ClampHeight, 14.375f, true, ut);
+        ring.ObservePartState(7, 70, 2, StateChannel.ClampTurnX, cx, true, ut);
+        ring.ObservePartState(7, 70, 2, StateChannel.ClampTurnY, cy, true, ut);
+        ring.ObservePartState(7, 70, 2, StateChannel.ClampTurnZ, cz, true, ut);
+    }
+    bool Standing(LightHistory hr, double ut) =>
+        hr.TryPartStateAt(70, 2, StateChannel.ClampHeight, ut, out float height) && height == 14.375f
+        && hr.TryPartStateAt(70, 2, StateChannel.ClampTurnX, ut, out float x) && x == cx
+        && hr.TryPartStateAt(70, 2, StateChannel.ClampTurnY, ut, out float y) && y == cy
+        && hr.TryPartStateAt(70, 2, StateChannel.ClampTurnZ, ut, out float z) && z == cz;
+    float Arm(LightHistory hr, double ut) => hr.TryPartStateAt(70, 2, StateChannel.Look, ut, out float look) ? look : float.NaN;
+    var lines = ring.Track(7).States.Lines;
+    Check(Standing(ring, 0) && Standing(ring, 20) && Standing(ring, 40)
+        && lines[PartStateHistory.KeyOf(70, 2, StateChannel.ClampHeight)].Count <= 2 && lines[PartStateHistory.KeyOf(70, 2, StateChannel.ClampTurnY)].Count <= 2,
+        "a tower that never moves reads the same from start to end, from a corner or two a channel");
+    Check(Arm(ring, 10) == ClampLook.Held && Arm(ring, 29.8) == ClampLook.Held && Arm(ring, 30.5) > 0.3f && Arm(ring, 30.5) < 0.7f && Arm(ring, 35) == 1f,
+        "the arm stays shut while it holds, and opens over its clip once let go");
+    var again = NewRing();
+    Check(again.Load(ring.Save(40, 1 << 20, out _), 40, out _) && again.LoadNote == null && Standing(again, 10) && Arm(again, 10) == ClampLook.Held && Arm(again, 35) == 1f,
+        "and comes back from a save");
+}
+
+/* A stretched clamp's girder sizes its craft from the record alone, so the cull and the stand-in bounds reach its foot without a model. */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var ring = NewRing();
+    ring.Sample(9, State(0, Kerbin, r, v), true, true);
+    ring.SetComposition(9, 0, Parts(90, 4), 0, 3, 0);
+    var t = ring.Track(9);
+    Check(t.Compositions[0].SizeM == 4 && t.MaxSizeM == 4, "before its stretch is known a clamp is as big as its model");
+    ring.ObservePartState(9, 93, 2, StateChannel.ClampHeight, 15f, true, 1);
+    var first = t.Compositions[0];
+    Check(first.SizeM == 19 && t.MaxSizeM == 19 && first.RadiusOf(first.Parts[3]) == 16 && first.RadiusOf(first.Parts[0]) == 1,
+        "its girder's height adds to that part's reach and the craft's size, and to no other part");
+    ring.ObservePartState(9, 93, 2, StateChannel.ClampHeight, 15f, true, 2);
+    ring.MoveCom(9, 3, 0, 2.5f, 0);
+    Check(t.Compositions.Count == 2 && t.Compositions[1].SizeM == 19.5f && t.MaxSizeM == 19.5f, "a record after it keeps the reach");
+    ring.SetComposition(9, 5, Parts(90, 3), 0, 2, 0);
+    Check(t.Compositions[2].SizeM == 3 && t.MaxSizeM == 19.5f, "once the clamp is gone the craft is its own size again, and the earliest records stay as big");
+    var again = NewRing();
+    Check(again.Load(ring.Save(10, 1 << 20, out _), 10, out _) && again.LoadNote == null && again.Track(9).Compositions[0].SizeM == 19
+        && again.Track(9).MaxSizeM == 19.5f && again.Track(9).Compositions[0].RadiusOf(again.Track(9).Compositions[0].Parts[3]) == 16,
+        "and comes back from a save");
+}
+
+/* An engine's heat glow follows FXModuleAnimateThrottle's lagging state: a slow climb while it burns and a slow fade after, kept closely from few corners. */
+{
+    /* The module's own step: Lerp(state, throttle, responseSpeed 0.001 * 25 * fixedDeltaTime 0.02) each physics tick, the throttle full from 10 to 40. */
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var ring = NewRing();
+    ring.Sample(8, State(0, Kerbin, r, v), true, true);
+    ring.SetComposition(8, 0, Parts(80, 2), 0, 0, 0);
+    var truth = new List<(double Ut, float Glow)>();
+    float glow = 0;
+    for (int tick = 0; tick <= 4000; tick++)
+    {
+        double ut = tick * 0.02;
+        float throttle = ut >= 10 && ut < 40 ? 1f : 0f;
+        glow += (throttle - glow) * (0.001f * 25f * 0.02f);
+        if (glow < 5e-5f && throttle < glow) glow = 0;
+        truth.Add((ut, glow));
+        if (tick % 12 == 0) ring.ObservePartState(8, 80, 5, StateChannel.Look, glow, tick == 0, ut);
+    }
+    double worst = 0;
+    foreach (var (ut, g) in truth)
+        if (ut <= 79.8 && ring.TryPartStateAt(80, 5, StateChannel.Look, ut, out float read)) worst = Math.Max(worst, Math.Abs(read - g));
+    int corners = ring.Track(8).States.Lines[PartStateHistory.KeyOf(80, 5, StateChannel.Look)].Count;
+    Console.WriteLine($"     heat glow over 80 s: {corners} corners, read error {worst:F4}");
+    Check(worst < 0.01 && corners < 60, "a nozzle's glow reads within a hundredth of the module's own, from few corners");
+    var again = NewRing();
+    Check(again.Load(ring.Save(80, 1 << 20, out _), 80, out _) && again.LoadNote == null
+        && again.TryPartStateAt(80, 5, StateChannel.Look, 40, out float at40) && ring.TryPartStateAt(80, 5, StateChannel.Look, 40, out float was40) && at40 == was40 && at40 > 0.2f,
+        "and comes back from a save");
+}
+
+/* ---- Where a camera pointed, once its craft is gone ---- */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    var cam = new object();
+    h.Sample(1, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(1, 0, Parts(1, 1), 0, 0, 0);
+    for (int i = 0; i <= 1000; i++) h.Aims.Observe(77, cam, i * 0.1, i * 0.03f, 0, 60);
+    h.Destroyed(1, 100.05, h.Generation);
+    h.Aims.EndAt(77, 100.05);
+    Check(h.Aims.TryAimAt(77, 100.05, out var last) && Math.Abs(last.Yaw - 30) < 0.1 && !h.Aims.TryAimAt(77, 100.06, out _), "a camera's aim reads up to the instant its part went, past its last sample, and not after");
+    var again = NewRing();
+    bool ok = again.Load(h.Save(120, 1 << 20, out _), 120, out _) && again.LoadNote == null;
+    for (double ut = 0; ut <= 100.05; ut += 0.05) ok &= again.Aims.TryAimAt(77, ut, out var b) && h.Aims.TryAimAt(77, ut, out var a) && a.Yaw == b.Yaw && again.TryStateAt(1, ut, out _);
+    Check(ok, "and does after a save and a load, as the craft's states do");
+    again.Sample(2, State(99 + again.HorizonS, Kerbin, r, v), true, true);
+    again.Trim(99 + again.HorizonS);
+    Check(again.Aims.TryAimAt(77, 100, out _) && again.TryStateAt(1, 100, out _), "both last to the end of the horizon");
+}
+
+/* ---- A parachute's look, and the way its canopy faces ---- */
+{
+    Check(ChuteLook.Of(ChuteLook.StateStowed, 0) == ChuteLook.Stowed && ChuteLook.Of(ChuteLook.StateArmed, 0) == ChuteLook.Stowed
+        && ChuteLook.Of(ChuteLook.StateStreamer, 0) == 0 && ChuteLook.Of(ChuteLook.StateStreamer, 1) == ChuteLook.Streamer
+        && ChuteLook.Of(ChuteLook.StateOpen, 0) == ChuteLook.Streamer && ChuteLook.Of(ChuteLook.StateOpen, 1) == 1
+        && ChuteLook.Of(ChuteLook.StateCut, 0.3f) == PartStateHistory.Broken && ChuteLook.Of(ChuteLook.StateOpen, float.NaN) == ChuteLook.Streamer
+        && ChuteLook.Of(ChuteLook.StateStreamer, 7) == ChuteLook.Streamer,
+        "stowed and armed are one look, the streamer opens to half way, the canopy the rest, and cut is gone");
+    Check(ChuteLook.CapShown(ChuteLook.Stowed) && !ChuteLook.CanopyShown(ChuteLook.Stowed) && !ChuteLook.CapShown(0) && ChuteLook.CanopyShown(0)
+        && ChuteLook.CanopyShown(1) && !ChuteLook.CanopyShown(ChuteLook.Cut) && !ChuteLook.CapShown(ChuteLook.Cut),
+        "the cap is on only while stowed, the canopy out only while open");
+    Check(!ChuteLook.Opening(0.25f, out float streamer) && streamer == 0.5f && !ChuteLook.Opening(0.5f, out float done) && done == 1
+        && ChuteLook.Opening(0.75f, out float canopy) && canopy == 0.5f, "each stage plays its own clip");
+    Check(ChuteLook.MostSpread(7, 3) == 21 && ChuteLook.MostSpread(7, 10) == 45 && ChuteLook.MostSpread(7, 0) == 0 && ChuteLook.MostSpread(float.NaN, 3) == 0,
+        "a group leans by its setting times its size, at most 45 degrees");
+    Check(ChuteLook.Spread(21, 0.2f) == 7 && ChuteLook.Spread(21, 0.5f) == 7 && Near(ChuteLook.Spread(21, 0.75f), 10.5, 1e-5) && ChuteLook.Spread(21, 1) == 21
+        && ChuteLook.Spread(21, ChuteLook.Stowed) == 0 && ChuteLook.Spread(21, ChuteLook.Cut) == 0 && ChuteLook.Spread(0, 1) == 0,
+        "a third of the lean as a streamer, growing to all of it as the canopy opens");
+
+    var spin = new DVec3(0, 0, 2 * Math.PI / 21549.425);
+    var pos = new DVec3(600000 + 2000, 0, 0);
+    var ground = DVec3.Cross(spin, pos);
+    var still = new DVec3(0, 0, 0);
+    Check(!ChuteLook.TryAirflow(pos, ground, spin, DQuat.Identity, spin, still, out _)
+        && !ChuteLook.TryAirflow(pos, ground, spin, DQuat.Identity, spin, new DVec3(0, 5, 0), out _),
+        "a craft turning with the ground has no airflow, at its centre or anywhere on it");
+    Check(ChuteLook.TryAirflow(pos, ground + new DVec3(-8, 0, 0), spin, DQuat.Identity, spin, still, out var down) && Near(down.X, -1, 1e-9) && Near(down.Y, 0, 1e-9),
+        "one falling straight down moves through the air straight down, whatever the ground's speed under it");
+    var tipped = DQuat.FromRotationVector(new DVec3(0, 0, Math.PI / 2));
+    Check(ChuteLook.TryAirflow(pos, ground + new DVec3(-8, 0, 0), spin, tipped, spin, still, out var inCraft) && (tipped.Rotate(inCraft) - down).Magnitude < 1e-9 && Near(inCraft.Y, 1, 1e-9),
+        "and the airflow is given in the craft's own axes, so it turns with the craft drawn");
+    Check(ChuteLook.TryAirflow(pos, ground + new DVec3(-6, 8, 0), spin, DQuat.Identity, spin, still, out var slant) && Near(slant.X, -0.6, 1e-9) && Near(slant.Y, 0.8, 1e-9),
+        "drifting sideways as it falls slants the airflow");
+    /* Falling at 14 m/s along -X, swinging at 0.2 rad/s about Z: a chute 5 m above the centre of mass along +X swings sideways at 1 m/s. */
+    var swing = spin + new DVec3(0, 0, 0.2);
+    Check(ChuteLook.TryAirflow(pos, ground + new DVec3(-14, 0, 0), spin, DQuat.Identity, swing, new DVec3(5, 0, 0), out var swung)
+        && Near(swung.X, -14 / Math.Sqrt(197), 1e-9) && Near(swung.Y, 1 / Math.Sqrt(197), 1e-9),
+        "a chute away from the centre of mass meets the air its part moves through, swing and all");
+    Check(ChuteLook.TryAirflow(pos, ground + new DVec3(-14, 0, 0), spin, tipped, spin + tipped.Rotate(new DVec3(0, 0, 0.2)), new DVec3(0, -5, 0), out var swungInCraft)
+        && (tipped.Rotate(swungInCraft) - swung).Magnitude < 1e-9,
+        "the chute's place is taken in the craft's own axes");
+    Check(ChuteLook.TryAirflow(pos, ground + new DVec3(-14, 0, 0), spin, DQuat.Identity, spin, new DVec3(5, 0, 0), out var steady) && Near(steady.X, -1, 1e-9),
+        "a craft that only turns with the ground meets the same air at every part");
+    Check(!ChuteLook.TryAirflow(pos, new DVec3(double.NaN, 0, 0), spin, DQuat.Identity, spin, still, out _), "a state that is not a number turns nothing");
+
+    /*
+     * A Deck run's touchdown under a chute, as recorded: falling at 9.5 m/s,
+     * a bounce to 1.3 m/s up, and down again until still, drifting 0.3 m/s
+     * sideways. The airflow turns right round twice in a quarter second; the
+     * game turns a canopy at no more than 90 degrees a second, so it never
+     * swings across.
+     */
+    {
+        double[] vUp = { -9.52, -7.36, -5.19, -3.03, -0.87, 1.29, 1.10, 0.90, 0.70, 0.51, 0.31, 0.11, -0.08, -0.28, -0.47, -0.67, -0.53, -0.40, -0.27, -0.13, 0 };
+        const double T0 = 1000, PhysicsTick = 0.02;
+        var bounce = NewRing();
+        var up = new DVec3(1, 0, 0);
+        var drift = new DVec3(0, 0.3, 0);
+        var at = new DVec3(600010, 0, 0);
+        double Speed(double t) => t < T0 ? vUp[0] : vUp[Math.Min(vUp.Length - 1, (int)Math.Round((t - T0) / PhysicsTick))];
+        for (double t = T0 - 4; t <= T0 + 1 + 1e-9; t += PhysicsTick)
+        {
+            double rise = Speed(t);
+            var vel = up * rise + (rise == 0 ? new DVec3(0, 0, 0) : drift);
+            bounce.Record(LightHistory.CraftKey(9), State(t, Kerbin, at, vel), HistoryReason.Departure);
+            at = at + vel * PhysicsTick;
+        }
+        var noSpin = new DVec3(0, 0, 0);
+        bool flips = bounce.TryMotionAt(9, T0 + 0.14, out var rising)
+            && ChuteLook.TryAirflow(rising.Position, rising.Velocity, noSpin, rising.Attitude, rising.AngularVelocity, still, out var upward) && upward.X > 0.9;
+        double worst = 0, fastest = 0;
+        bool always = true, repeat = true;
+        var before = default(DVec3);
+        for (double t = T0 - 0.2; t <= T0 + 0.6; t += PhysicsTick)
+        {
+            if (!ChuteLook.TryCanopyFacing(bounce, 9, t, noSpin, still, out var facing)) { always = false; continue; }
+            double Angle(DVec3 a, DVec3 b) => Math.Acos(Math.Max(-1, Math.Min(1, DVec3.Dot(a, b)))) * 180 / Math.PI;
+            worst = Math.Max(worst, Angle(facing, up * -1));
+            if (t > T0 - 0.2) fastest = Math.Max(fastest, Angle(facing, before) / PhysicsTick);
+            before = facing;
+            repeat &= ChuteLook.TryCanopyFacing(bounce, 9, t, noSpin, still, out var again) && again.Equals(facing);
+        }
+        Check(flips && always && repeat && worst < 60 && fastest <= ChuteLook.TurnDegPerS + 1,
+            $"through a bounce the canopy turns no faster than the game turns it ({fastest:F0} deg/s), leans with the drift but never swings across ({worst:F1} degrees off at most), and an instant reads the same each time");
+        Check(ChuteLook.TurnToward(up, up * -1, Math.PI / 2).Magnitude > 0.999 && Math.Abs(DVec3.Dot(ChuteLook.TurnToward(up, up * -1, Math.PI / 2), up)) < 1e-9,
+            "a canopy turned straight back goes a quarter turn round, not nowhere");
+    }
+
+    /*
+     * A loaded craft's recorded places can step back and forth by a tick of
+     * the ground's turn, 3.5 m at Kerbin's surface, while its recorded
+     * velocities hold steady: the slope of the path then swings by tens of
+     * m/s, and the airflow has to come from the velocities themselves.
+     */
+    var jitter = NewRing();
+    var fallFrom = new DVec3(602000, 0, 0);
+    var fall = new DVec3(-110, 0, 175);
+    var step = new DVec3(0, 0, 3.5);
+    for (int i = 0; i <= 40; i++)
+    {
+        double ut = i * 0.1;
+        jitter.Sample(6, State(ut, Kerbin, fallFrom + fall * ut + (i % 2 == 0 ? step : step * -1), fall), true, true);
+    }
+    double worstSlope = 0, worstMotion = 0;
+    for (double ut = 0.55; ut < 3.5; ut += 0.1)
+    {
+        jitter.TryStateAt(6, ut, out var slope);
+        jitter.TryMotionAt(6, ut, out var motion);
+        worstSlope = Math.Max(worstSlope, (slope.Velocity - fall).Magnitude);
+        worstMotion = Math.Max(worstMotion, (motion.Velocity - fall).Magnitude);
+    }
+    Check(worstSlope > 20 && worstMotion < 0.5,
+        $"a motion read keeps to the recorded velocities ({worstMotion:F2} m/s off) where the path's slope swings {worstSlope:F0} m/s");
+
+    /* Armed at 10, streamer out at 20 for 2 s, canopy at 30 over 6 s, cut on landing at 60, repacked at 70. */
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(5, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(5, 0, Parts(50, 2), 0, 0, 0);
+    float At(double ut) =>
+        ut < 10 ? ChuteLook.Of(ChuteLook.StateStowed, 0) : ut < 20 ? ChuteLook.Of(ChuteLook.StateArmed, 0)
+        : ut < 30 ? ChuteLook.Of(ChuteLook.StateStreamer, (float)Math.Min(1, (ut - 20) / 2)) : ut < 60 ? ChuteLook.Of(ChuteLook.StateOpen, (float)Math.Min(1, (ut - 30) / 6))
+        : ut < 70 ? ChuteLook.Cut : ChuteLook.Stowed;
+    for (int i = 0; i <= 320; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        h.ObservePartState(5, 50, 3, StateChannel.Look, At(ut), i == 0, ut);
+        if (ChuteLook.CanopyShown(At(ut))) h.ObservePartState(5, 50, 3, StateChannel.ChuteSpread, i < 120 ? 21 : 7, true, ut);
+    }
+    double Read(LightHistory ring, StateChannel channel, double ut)
+    {
+        double from = double.NegativeInfinity, until = double.PositiveInfinity;
+        var states = ring.TrackFor(5, ut)?.States;
+        return states != null && states.TryRead(50, 3, channel, ut, out float value, ref from, ref until) ? Math.Round(value, 3) : double.NaN;
+    }
+    Check(Read(h, StateChannel.Look, 20.0999) == ChuteLook.Stowed && Read(h, StateChannel.Look, 20.1) > 0 && Read(h, StateChannel.Look, 21.1) == 0.275,
+        "the streamer comes out at once rather than easing out of the packed chute, then opens along its clip");
+    Check(Read(h, StateChannel.Look, 29) == 0.5 && Read(h, StateChannel.Look, 33.1) == 0.758 && Read(h, StateChannel.Look, 50) == 1,
+        "the streamer waits fully out, then the canopy opens along its own clip to fully open");
+    Check(Read(h, StateChannel.Look, 59.9) == 1 && Read(h, StateChannel.Look, 60.1) == ChuteLook.Cut && Read(h, StateChannel.Look, 70.1) == ChuteLook.Stowed,
+        "cut is gone at once, and a repack is packed at once");
+    var lines = h.Track(5).States.Lines;
+    int corners = lines[PartStateHistory.KeyOf(50, 3, StateChannel.Look)].Count + lines[PartStateHistory.KeyOf(50, 3, StateChannel.ChuteSpread)].Count;
+    Check(corners <= 20 && Read(h, StateChannel.ChuteSpread, 20.1) == 21 && Read(h, StateChannel.ChuteSpread, 55) == 7 && Read(h, StateChannel.ChuteSpread, 5) == 21,
+        $"80 s of a chute's life take {corners} corners, the lean recorded only while it is open");
+
+    var back = NewRing();
+    bool same = back.Load(h.Save(90, 1 << 20, out _), 90, out string error) && error == null && back.LoadNote == null;
+    for (double ut = 0; ut <= 90; ut += 0.05)
+    {
+        same &= Read(back, StateChannel.Look, ut).Equals(Read(h, StateChannel.Look, ut));
+        same &= Read(back, StateChannel.ChuteSpread, ut).Equals(Read(h, StateChannel.ChuteSpread, ut));
+    }
+    Check(same, "a chute's looks and lean read the same from a save");
+    var shipped = NewRing();
+    Check(shipped.Load(LightHistory.FromSaveText(OldSave.Text), 200, out string oldError) && oldError == null && shipped.LoadNote == null
+        && shipped.TrackFor(1, 150) != null && !shipped.TryPartStateAt(10, 0, StateChannel.ChuteSpread, 150, out _),
+        "a save from before parachutes loads, its chutes with no record and so drawn packed");
+}
+
+/* A re-entry's glow with heat: recorded only while a part glows, and once more as it cools off. */
+{
+    Check(PartHeat.Of(300, 798, 7000) == 0 && PartHeat.Of(798, 798, 7000) == 0 && PartHeat.Of(double.NaN, 798, 7000) == 0
+        && PartHeat.Of(double.PositiveInfinity, 798, 7000) == 0 && PartHeat.Of(2000, 798, 798) == 0,
+        "a part no hotter than where the glow starts, or of no known heat, has none");
+    Check(Math.Abs(PartHeat.Of(3899, 798, 7000) - 0.5f) < 1e-6 && PartHeat.Of(9000, 798, 7000) == 1, "halfway along the glow is a half, past its end is all of it");
+
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(12, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(12, 0, Parts(120, 3), 0, 0, 0);
+    /* The nose heats to 2400 K and back over two minutes; the tail stays at 500 K. */
+    double Skin(double ut) => ut < 20 ? 300 : ut < 80 ? 300 + 2100 * Math.Sin((ut - 20) / 60 * Math.PI) : 300;
+    long before = h.Bytes;
+    var hot = new HashSet<uint>();
+    for (int i = 0; i <= 480; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        foreach (var (part, skin) in new[] { (120u, Skin(ut)), (121u, 500.0) })
+        {
+            float heat = PartHeat.Of(skin, 798, 7000);
+            if (heat > 0) { hot.Add(part); h.ObservePartState(12, part, 0, StateChannel.SkinHeat, heat, i == 0, ut); }
+            else if (hot.Remove(part)) h.ObservePartState(12, part, 0, StateChannel.SkinHeat, 0, false, ut);
+        }
+    }
+    var states = h.Track(12).States;
+    Check(states.HeatParts.Count == 1 && states.HeatParts.Contains(120) && !states.Lines.ContainsKey(PartStateHistory.KeyOf(121, 0, StateChannel.SkinHeat)),
+        "a part that never glows records nothing");
+    double worst = 0;
+    for (double ut = 21; ut <= 79; ut += 0.1)
+    {
+        h.TryPartStateAt(120, 0, StateChannel.SkinHeat, ut, out float heat);
+        worst = Math.Max(worst, Math.Abs(heat - PartHeat.Of(Skin(ut), 798, 7000)));
+    }
+    int corners = states.Lines[PartStateHistory.KeyOf(120, 0, StateChannel.SkinHeat)].Count;
+    Check(worst < 0.005 && corners <= 60, $"its glow reads back within {worst * 6202:F0} K of its heat, from {corners} corners");
+    Check(h.TryPartStateAt(120, 0, StateChannel.SkinHeat, 5, out float early) && early < 0.005f
+        && h.TryPartStateAt(120, 0, StateChannel.SkinHeat, 100, out float late) && late == 0,
+        "before it glows it reads as its first faint glow, and once it has cooled as cool");
+    Console.WriteLine($"     a two-minute re-entry glow: {corners} corners, {h.Bytes - before} bytes");
+
+    var back = NewRing();
+    Check(back.Load(h.Save(120, 1 << 20, out _), 120, out string error) && error == null && back.Track(12).States.HeatParts.Contains(120)
+        && back.TryPartStateAt(120, 0, StateChannel.SkinHeat, 50, out float saved) && h.TryPartStateAt(120, 0, StateChannel.SkinHeat, 50, out float kept) && saved == kept,
+        "a glow comes back from a save, with the part known to glow");
+    h.Rewind(10);
+    Check(h.Track(12).States.HeatParts.Count == 0, "a rewind to before the glow forgets the part glowed");
+}
+
+/* The overheating rim: on at once above the gauge's threshold, red to orange as it heats, off at once below it. */
+{
+    Check(HeatEdge.Of(1500, 2000, 300, 2000, 0.75f) == 0 && HeatEdge.Of(double.NaN, 2000, 300, 2000, 0.75f) == 0
+        && Math.Abs(HeatEdge.Of(1800, 2000, 300, 2000, 0.75f) - 0.9f) < 1e-6 && Math.Abs(HeatEdge.Of(300, 2000, 1700, 2000, 0.75f) - 0.85f) < 1e-6
+        && HeatEdge.Of(5000, 2000, 300, 2000, 0.75f) == 1,
+        "the rim reads the hotter of skin and inside against their limits, above the threshold only, at most 1");
+    HeatEdge.Rim(0.9f, 0.75f, 1, out float r, out float g, out float b, out float a);
+    Check(Near(r, (0.8980392 + 0.1019608 * 0.6) * 0.9, 1e-5) && Near(g, 0.694 * 0.6 * 0.9, 1e-5) && b == 0 && Near(a, 0.9, 1e-6),
+        "at 1800 K of 2000 the rim is the game's red three fifths of the way to its orange, at nine tenths");
+    HeatEdge.Rim(0.76f, 0.75f, 0.5f, out r, out g, out _, out a);
+    Check(Near(r, (0.8980392 + 0.1019608 * 0.04) * 0.76, 1e-5) && Near(g, 0.694 * 0.04 * 0.76, 1e-5) && Near(a, 0.38, 1e-6),
+        "just over the threshold it is nearly all red, its strength scaled by the highlight brightness");
+    HeatEdge.Rim(0, 0.75f, 1, out r, out g, out b, out a);
+    Check(r == 0 && g == 0 && b == 0 && a == 0, "no reading is no rim");
+
+    var h = NewRing();
+    h.Sample(13, State(0, Kerbin, new DVec3(700000, 0, 0), new DVec3(0, 2246, 0)), true, true);
+    h.SetComposition(13, 0, Parts(130, 2), 0, 0, 0);
+    /* A part set to 1800 K at UT 10 cools to 1200 K by UT 70, crossing 1500 K at UT 40. */
+    double Temp(double ut) => ut < 10 ? 300 : ut < 70 ? 1800 - (ut - 10) * 10 : 300;
+    var edged = new HashSet<uint>();
+    long before = h.Bytes;
+    for (int i = 0; i <= 400; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        float edge = HeatEdge.Of(Temp(ut), 2000, 300, 2000, 0.75f);
+        if (edge > 0)
+        {
+            bool comes = edged.Add(130);
+            if (comes) h.ObservePartState(13, 130, 0, StateChannel.HeatEdge, 0, false, ut);
+            h.ObservePartState(13, 130, 0, StateChannel.HeatEdge, edge, comes, ut);
+        }
+        else if (edged.Remove(130)) h.ObservePartState(13, 130, 0, StateChannel.HeatEdge, 0, true, ut);
+    }
+    var states = h.Track(13).States;
+    Check(states.HeatParts.Count == 1 && states.HeatParts.Contains(130), "a part rimmed but never glowing is known to have heat");
+    Check(h.TryPartStateAt(130, 0, StateChannel.HeatEdge, 5, out float early) && early == 0
+        && h.TryPartStateAt(130, 0, StateChannel.HeatEdge, 10.05, out float justBefore) && justBefore == 0,
+        "before the rim comes on it reads as none, not as its first reading");
+    double worst = 0;
+    for (double ut = 10.5; ut < 39.5; ut += 0.1)
+    {
+        h.TryPartStateAt(130, 0, StateChannel.HeatEdge, ut, out float edge);
+        worst = Math.Max(worst, Math.Abs(edge - HeatEdge.Of(Temp(ut), 2000, 300, 2000, 0.75f)));
+    }
+    Check(worst < 0.003, $"while on it reads back within {worst * 2000:F1} K");
+    Check(h.TryPartStateAt(130, 0, StateChannel.HeatEdge, 40.2, out float after) && after == 0
+        && h.TryPartStateAt(130, 0, StateChannel.HeatEdge, 39.8, out float last) && last > 0.75f,
+        "it goes off at once as the part cools under the threshold, without a fade through it");
+    int corners = states.Lines[PartStateHistory.KeyOf(130, 0, StateChannel.HeatEdge)].Count;
+    Console.WriteLine($"     a minute of rim: {corners} corners, {h.Bytes - before} bytes");
+
+    h.ObservePartState(13, 130, 0, StateChannel.SkinHeat, 0.16f, true, 100);
+    var back = NewRing();
+    Check(back.Load(h.Save(120, 1 << 20, out _), 120, out string error) && error == null && back.Track(13).States.HeatParts.Contains(130)
+        && back.TryPartStateAt(130, 0, StateChannel.HeatEdge, 20, out float saved) && h.TryPartStateAt(130, 0, StateChannel.HeatEdge, 20, out float kept) && saved == kept,
+        "a rim comes back from a save, with the part known to have heat");
+    h.Rewind(50);
+    Check(h.Track(13).States.HeatParts.Contains(130) && !h.TryPartStateAt(130, 0, StateChannel.SkinHeat, 60, out _),
+        "losing a part's glow keeps it known while its rim is still recorded");
+    h.Rewind(5);
+    Check(h.Track(13).States.HeatParts.Count == 0, "a rewind to before both forgets the part had heat");
 }
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");

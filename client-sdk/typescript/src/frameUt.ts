@@ -6,7 +6,8 @@ import type { FrameAnchor, FrameCommandState, FrameStampPayload } from "./__gene
  * of a nearby older frame, when a displayed frame can't be identified
  * exactly, or, with no stamp at all, the ~1 Hz capture clock extrapolated
  * to now, which runs ahead of the picture by the pipeline latency
- * (typically 0.15 to 0.2 s). An older frame's stamp lags the picture only
+ * (typically 0.15 to 0.2 s). That clock is the game's present, so it does
+ * not hold at all for a camera shown an earlier instant (`fromRecord`). An older frame's stamp lags the picture only
  * while the element plays the stream as it arrives. A host that holds
  * frames back on its own delay (a decoded or encoded frame transform) hides
  * which frame is shown, so an estimate then runs ahead of the picture by
@@ -17,7 +18,12 @@ export type FrameUtSource = "exact" | "estimated";
 
 /** Mission time of one video frame. */
 export interface FrameUt {
-  /** KSP universal time (seconds) the frame was rendered at. */
+  /**
+   * KSP universal time (seconds) of the instant the frame shows: the present
+   * it was rendered at, or with `fromRecord` the earlier instant drawn. A
+   * black frame that stands for no instant (`withheld`, or `partAbsent` from
+   * a kept camera given no instant) carries the present and no `fromRecord`.
+   */
   ut: number;
   /** Capture epoch `ut` belongs to; it changes on a revert, quickload or scene reload. */
   epoch: number;
@@ -57,6 +63,23 @@ export interface FrameStampExtras {
   boundaryM?: number;
   /** A command camera's state as this frame shows it (1.12 and later). */
   command?: FrameCommandState;
+  /**
+   * Set when the frame shows an earlier instant from the game's record, at
+   * `ut`, or is black in place of one. Absent for the present, and for a
+   * black frame that stands for no instant (see `ut`).
+   */
+  fromRecord?: boolean;
+  /** Why the frame is black; take a value you do not know as `"unknown"`. Absent when it has a picture. */
+  undrawnReason?: string;
+  /**
+   * Changes when the camera's picture starts again from another instant, so
+   * `ut` may step back. It starts again in each scene, so compare it only
+   * within one `epoch`. Absent means 0.
+   */
+  restartCounter?: number;
+  /** The pan the frame was drawn with, degrees; absent for a camera that does not pan. */
+  panYaw?: number;
+  panPitch?: number;
 }
 
 /** A frame the browser presented on a watched video element. */
@@ -123,6 +146,11 @@ function extrasOf(stamp: FrameStampPayload): FrameStampExtras | null {
   if (stamp.liveLightTimeS != null) extras.liveLightTimeS = stamp.liveLightTimeS;
   if (stamp.boundaryM != null) extras.boundaryM = stamp.boundaryM;
   if (stamp.command != null) extras.command = stamp.command;
+  if (stamp.fromRecord != null) extras.fromRecord = stamp.fromRecord;
+  if (stamp.undrawnReason != null) extras.undrawnReason = stamp.undrawnReason;
+  if (stamp.restartCounter != null) extras.restartCounter = stamp.restartCounter;
+  if (stamp.panYaw != null) extras.panYaw = stamp.panYaw;
+  if (stamp.panPitch != null) extras.panPitch = stamp.panPitch;
   return Object.keys(extras).length ? extras : null;
 }
 

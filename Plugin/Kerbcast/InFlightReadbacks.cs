@@ -22,6 +22,7 @@ namespace Kerbcast
         private readonly int[] _width;
         private readonly int[] _height;
         private readonly int[] _issuedFrame;
+        private readonly bool[] _showsPresent;
         private int _oldest;
         private int _count;
 
@@ -31,6 +32,7 @@ namespace Kerbcast
             _width = new int[capacity];
             _height = new int[capacity];
             _issuedFrame = new int[capacity];
+            _showsPresent = new bool[capacity];
         }
 
         public int Capacity => _width.Length;
@@ -54,6 +56,9 @@ namespace Kerbcast
         public int Width(int slot) => _width[slot];
         public int Height(int slot) => _height[slot];
         public int IssuedFrame(int slot) => _issuedFrame[slot];
+        /// <summary>Whether it was issued as a frame of the present, which a
+        /// later order may refuse.</summary>
+        public bool ShowsPresent(int slot) => _showsPresent[slot];
 
         /// <summary>Whether the oldest readback has been in flight for <paramref
         /// name="maxFrames"/> game frames or more at <paramref name="frame"/>.</summary>
@@ -63,13 +68,14 @@ namespace Kerbcast
         /// <summary>Take the next slot for a readback issued on <paramref
         /// name="frame"/> against the current size, and return it. The size is a
         /// snapshot: a later SetCurrent does not change it.</summary>
-        public int Issue(int frame)
+        public int Issue(int frame, bool showsPresent = false)
         {
             if (Full) throw new InvalidOperationException("every readback slot is in flight");
             int slot = (_oldest + _count) % _width.Length;
             _width[slot] = CurrentWidth;
             _height[slot] = CurrentHeight;
             _issuedFrame[slot] = frame;
+            _showsPresent[slot] = showsPresent;
             _count++;
             return slot;
         }

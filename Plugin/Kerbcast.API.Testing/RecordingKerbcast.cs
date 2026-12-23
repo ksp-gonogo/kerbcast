@@ -156,14 +156,22 @@ namespace Kerbcast.Api.Testing
         {
             owner.Enter("CamerasFor", ApiFeature.CameraControl);
             owner.Record($"CamerasFor {vesselPersistentId}");
-            return Select(v => v.VesselPersistentId == vesselPersistentId);
+            return Select(v => v.VesselPersistentId == vesselPersistentId && double.IsNaN(v.PartEndUt));
         }
 
         public IReadOnlyList<CameraView> CamerasFor(Guid vesselId)
         {
             owner.Enter("CamerasFor", ApiFeature.CraftIdentity);
             owner.Record($"CamerasFor {vesselId}");
-            return Select(v => v.VesselId == vesselId);
+            return Select(v => v.VesselId == vesselId && double.IsNaN(v.PartEndUt));
+        }
+
+        /** <summary>Added cameras whose PartEndUt is set, while the history is kept.</summary> */
+        public IReadOnlyList<CameraView> KeptCameras()
+        {
+            owner.Enter("KeptCameras", ApiFeature.ShownTime);
+            owner.Record("KeptCameras");
+            return owner.Command.KeptHistoryS > 0 ? Select(v => !double.IsNaN(v.PartEndUt)) : new CameraView[0];
         }
 
         public CameraView View(uint flightId)

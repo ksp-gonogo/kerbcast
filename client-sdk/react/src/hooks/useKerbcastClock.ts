@@ -4,10 +4,11 @@ import { useKerbcastClient } from "../context";
 /**
  * Mission-time capture clock, from the sidecar's ~1Hz `settings-state`.
  *
- * - `captureUt`: KSP universal time (seconds) the current video was captured
- *   at, or `null` when no clock is known (old plugin/sidecar, or before the
- *   first push). A consumer treats `null` as "no clock" and keeps a live
- *   passthrough.
+ * - `captureUt`: the game's present (KSP universal time, seconds) as of the
+ *   latest capture, or `null` when no clock is known (old plugin/sidecar, or
+ *   before the first push). A consumer treats `null` as "no clock" and keeps
+ *   a live passthrough. It is not the instant a camera shown an earlier one
+ *   shows: date such frames (`fromRecord`) only by their stamps.
  * - `epoch`: bumps on a UT discontinuity (revert / quickload / scene reload);
  *   only the change is meaningful, so a consumer flushes and resyncs on it.
  * - `warpRate`: current time-warp multiplier, for interpolating `captureUt`

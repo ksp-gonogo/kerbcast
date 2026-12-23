@@ -48,6 +48,7 @@ namespace Kerbcast
         public bool ForcesNoMsaa => false;
 
         public bool NeedsPerFrame => false;
+        public bool FinishedImageOnly => true;
 
         // Near layer ONLY. All four layers render into one shared capture texture
         // (galaxy -> scaled -> far -> near) and near is last, so a PostProcessLayer

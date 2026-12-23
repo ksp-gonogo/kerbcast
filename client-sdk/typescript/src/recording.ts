@@ -51,7 +51,8 @@ export interface UtSample {
  * `"camera-gone"`: its camera went away (destroyed, as in a scene change, or
  * still missing from the camera list after {@link CAMERA_UNLISTED_GRACE_MS}),
  * or the game went back in time under it (a revert or quickload, which starts
- * a new capture epoch). `"feed-closed"`: the camera is still there but its
+ * a new capture epoch), or its picture started again from another instant (its
+ * stamps' `restartCounter` changed). `"feed-closed"`: the camera is still there but its
  * feed left this client (its tile removed or switched to another camera, its
  * track ended) and did not come back within {@link SOURCE_LOST_GRACE_MS}.
  * `"disconnected"`: the client lost the sidecar and did not get the camera
@@ -379,7 +380,13 @@ export interface RecordingClient {
   frameUt?(
     flightId: number,
     rtpTimestamp: number,
-  ): { ut: number; epoch?: number; source: "exact" | "estimated" } | null;
+  ): { ut: number; epoch?: number; restartCounter?: number; source: "exact" | "estimated" } | null;
+  /**
+   * Tells when a camera's picture starts again from another instant, which
+   * ends its recording as a new epoch does. Without it only a capture-timed
+   * clip notices.
+   */
+  onRestart?(handler: (flightId: number) => void): () => void;
 }
 
 /* MediaRecorder is a DOM lib global; keep a minimal structural view so this
@@ -957,7 +964,7 @@ interface ActiveRecording {
   cutMark?: { t: number; samples: number; ut?: number; at: number };
   /** Time taken out of the clip's timeline by holds its recorder skips, in ms. */
   skippedMs?: number;
-  /** Detach from the client's settings-change clock feed. */
+  /** Detach from the client's clock and restart feeds. */
   unsubscribeClock: () => void;
   maxDurationTimer?: ReturnType<typeof setTimeout>;
   /** Resolves once the recorder's stop event has flushed the final chunk. */
@@ -1551,7 +1558,7 @@ export class RecordingController {
       throw new Error(`camera ${flightId} has no live track to record`);
     }
 
-    const recorder = this.createClipRecorder(flightId, stream, opts?.mimeType, () => rec.epoch);
+    const recorder = this.createClipRecorder(flightId, stream, opts?.mimeType, () => rec.epoch, () => this.restarted(recordingId));
     const mimeType = recorder.mimeType;
 
     const recordingId = mintId("rec");
@@ -1592,6 +1599,15 @@ export class RecordingController {
       if (rec.cutMark) this.resumeFromCut(rec);
       rec.utSamples.push({ t: this.clipTime(rec), ut });
     });
+
+    const offClock = rec.unsubscribeClock;
+    const offRestart = this.client.onRestart?.((id) => {
+      if (id === flightId) this.restarted(recordingId);
+    });
+    rec.unsubscribeClock = () => {
+      offClock();
+      offRestart?.();
+    };
 
     this.active.set(recordingId, rec);
     this.byFlight.set(flightId, recordingId);
@@ -1658,20 +1674,29 @@ export class RecordingController {
    * A capture-timed recorder when the feed's frames can be copied, else
    * MediaRecorder. A frame's stamp counts only in the recording's own
    * epoch: frames after a revert can arrive before the clock push that ends
-   * the recording.
+   * the recording. The clip belongs to the restart counter of its first
+   * stamped frame, and `onRestarted` runs when a later frame has another.
    */
   private createClipRecorder(
     flightId: number,
     stream: MediaStream,
     preferredMime: string | undefined,
     epoch: () => number | undefined,
+    onRestarted: () => void,
   ): ClipRecorder {
+    let run: number | undefined;
     const capture = captureClipRecorder(this.client.camera(flightId), (rtp) => {
       const frame = this.client.frameUt?.(flightId, rtp);
       if (frame?.source !== "exact") return null;
       const own = epoch();
-      if (own == null || frame.epoch == null || frame.epoch === own) return { ut: frame.ut };
-      return frame.epoch > own ? { laterEpoch: true as const } : null;
+      if (own != null && frame.epoch != null && frame.epoch !== own) {
+        return frame.epoch > own ? { laterEpoch: true as const } : null;
+      }
+      const counter = frame.restartCounter ?? 0;
+      run ??= counter;
+      if (counter === run) return { ut: frame.ut };
+      onRestarted();
+      return { laterEpoch: true as const };
     });
     if (capture) return capture;
     const mimeType = negotiateMimeType(preferredMime);
@@ -1782,6 +1807,18 @@ export class RecordingController {
    */
   stopRecording(recordingId: string): Promise<RecordingHandle> {
     return this.stopWith(recordingId, "user");
+  }
+
+  /**
+   * Ends a recording whose camera's picture started again. It runs on the
+   * next microtask, so a frame being added to the clip is finished with
+   * before the clip is. An armed recording has no frames to protect yet.
+   */
+  private restarted(recordingId: string): void {
+    queueMicrotask(() => {
+      if (this.active.get(recordingId)?.arming) return;
+      this.endOnItsOwn(recordingId, "camera-gone");
+    });
   }
 
   /** True once the capture clock has moved on from the epoch the recording's UT belongs to. */
