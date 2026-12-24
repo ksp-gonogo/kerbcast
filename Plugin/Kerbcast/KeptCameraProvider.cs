@@ -6,7 +6,7 @@ using Debug = UnityEngine.Debug;
 namespace Kerbcast
 {
     /*
-     * The part cameras kept in an earlier scene, built again under their own
+     * The part and kerbal cameras kept in an earlier scene, built again under their own
      * ids. Asked once a scene, and again once a save's cameras are taken in
      * after that: a game loaded straight into flight starts the scene before
      * its save is read. A camera kept during the scene is already there. A
@@ -44,6 +44,20 @@ namespace Kerbcast
             KeptCameraStore.GameLoaded(LightHistoryHost.CurrentGameIdentity());
             foreach (var record in kept.BringBack(Planetarium.GetUniversalTime(), existingFlightIds))
             {
+                if (record.Kerbal != null)
+                {
+                    try
+                    {
+                        result.Add(new KerbalFaceCamera(record, _ringDir, _ringSlots, _settings.Width, _settings.Height));
+                        kept.Adopt(record);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning($"[Kerbcast] kept kerbal cam={record.FlightId} could not be brought back: {ex.Message}");
+                        KeptCameraStore.Remove(record.FlightId);
+                    }
+                    continue;
+                }
                 KeptMountSource mount = null;
                 try
                 {

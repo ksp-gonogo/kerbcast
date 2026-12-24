@@ -1972,8 +1972,10 @@ pub struct FrameStampPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_record: Option<bool>,
     /// Why the frame is black: `noRecord`, `nearTerrain`, `inAtmosphere`,
-    /// `partAbsent`, `noLightSpeed`, `withheld` or `unknown`. Take a value
-    /// not listed here as `unknown`. Absent when the frame has a picture.
+    /// `partAbsent`, `noLightSpeed`, `withheld`, `notSeated`, `noStill` or
+    /// `unknown`. Take a value not listed here as `unknown`. Absent when the
+    /// frame has a picture. It belongs to this frame alone: the next can carry
+    /// another, or a picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undrawn_reason: Option<String>,
     /// Changes when the camera's picture starts again from another instant,
@@ -1989,6 +1991,16 @@ pub struct FrameStampPayload {
     pub pan_yaw: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pan_pitch: Option<f64>,
+    /// The picture is a still portrait standing in for a kerbal camera's
+    /// view of `capture_ut`, not a moving picture of it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<bool>,
+    /// Where a kerbal camera's kerbal is as this frame shows it: `seat` or
+    /// `eva`, as the camera list's `crewLocation`, at `capture_ut`. Take a
+    /// value not listed here as unknown. Absent when not known, and for other
+    /// cameras.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_location: Option<String>,
 }
 
 /// Messages sent FROM the client TO the sidecar.
@@ -2313,6 +2325,8 @@ mod tests {
             restart_counter: None,
             pan_yaw: None,
             pan_pitch: None,
+            still: None,
+            crew_location: None,
         });
         let s = serde_json::to_string(&msg).unwrap();
         assert_eq!(
@@ -2358,6 +2372,8 @@ mod tests {
             restart_counter: None,
             pan_yaw: None,
             pan_pitch: None,
+            still: None,
+            crew_location: None,
         });
         let s = serde_json::to_string(&msg).unwrap();
         assert!(s.contains(r#""fov":40.0,"width":1280,"height":720"#), "{s}");
@@ -2537,10 +2553,12 @@ mod tests {
             restart_counter: Some(3),
             pan_yaw: Some(-12.5),
             pan_pitch: Some(0.0),
+            still: Some(true),
+            crew_location: Some("eva".into()),
         });
         let s = serde_json::to_string(&msg).unwrap();
         assert!(s.contains(r#""liveLightTimeS":23.25,"boundaryM":0.05,"sentWallMs":1793122552368.5,"encodedBytes":48213,"keyframe":true,"command":{"hasFix":true,"rangeM":1500.25"#), "{s}");
-        assert!(s.contains(r#""fromRecord":true,"undrawnReason":"nearTerrain","restartCounter":3,"panYaw":-12.5,"panPitch":0.0"#), "{s}");
+        assert!(s.contains(r#""fromRecord":true,"undrawnReason":"nearTerrain","restartCounter":3,"panYaw":-12.5,"panPitch":0.0,"still":true,"crewLocation":"eva""#), "{s}");
         assert!(
             s.contains(r#""subjectUt":86398.123456789"#),
             "UTs keep every digit: {s}"

@@ -16,6 +16,7 @@ namespace Kerbcast
         private KeptCameraProvider _keptProvider;
         /* Ended by KeptCameras while the camera list was being walked; disposed on the next frame. */
         private readonly List<uint> _keptEnded = new List<uint>();
+        private float _kerbalsDueAt;
         /* The craft the player was flying when it was lost, while the game moves them to another; 0 otherwise. */
         private uint _lostCraft;
         private readonly PartLosses<Part> _losses = new PartLosses<Part>();
@@ -34,9 +35,16 @@ namespace Kerbcast
         private KeptCameraProvider StartKept()
         {
             _kept = new KeptCameras(
-                id => KerbcastApiImpl.Find(id)?.Subscribed ?? false,
+                id => Watched(id),
                 id => CommandAuthority.ShownTimes.HasClock(id));
             return _keptProvider = new KeptCameraProvider(_settings, RingDir, RingSlots, () => Kept);
+        }
+
+        private bool Watched(uint flightId)
+        {
+            foreach (var cam in _cameras)
+                if (cam.FlightId == flightId) return cam.Subscribed;
+            return false;
         }
 
         /* Whether the Space Center has cameras to bring back when nothing else there needs Kerbcast. */
@@ -74,9 +82,14 @@ namespace Kerbcast
         private bool PartGone(ICamera cam) =>
             Kept.InForce && cam is KerbcastCamera kc && kc.PartMount != null ? _kept.IsGone(kc.FlightId, kc.PartMount.Life) : !cam.IsAlive;
 
-        /* Whether a camera stays when the player changes to `vessel`. One whose part is gone, or left standing on the wreck of the craft they lost, is kept from here on. */
+        /* Whether a camera stays when the player changes to `vessel`. One whose part is gone, or left standing on the wreck of the craft they lost, is kept from here on, and so is a kerbal camera whose kerbal is no longer in the scene. */
         private bool StaysOnSwitch(ICamera cam, Vessel vessel)
         {
+            if (cam is KerbalFaceCamera kfc)
+            {
+                if (kfc.IsKept) return _kept.IsKept(kfc.FlightId);
+                return Kept.InForce && !kfc.FoundLive && KeepPastPart(kfc, partSurvived: false);
+            }
             if (!(cam is KerbcastCamera kc)) return false;
             if (kc.IsKept) return _kept.IsKept(kc.FlightId);
             var part = kc.PartMount;
@@ -87,9 +100,10 @@ namespace Kerbcast
                 && KeepPastPart(kc, partSurvived: !_kept.IsGone(kc.FlightId, life));
         }
 
-        /* Keeps a camera whose part has gone, in place in the list and with its viewers. False when it is to be disposed as it always was. */
+        /* Keeps a camera whose part has gone, or whose kerbal has, in place in the list and with its viewers. False when it is to be disposed as it always was. */
         private bool KeepPastPart(ICamera cam, bool partSurvived)
         {
+            if (cam is KerbalFaceCamera kfc) return KeepPastKerbal(kfc);
             if (!(cam is KerbcastCamera kc) || kc.PartMount == null || !Kept.InForce) return false;
             uint id = kc.FlightId;
             double now = Planetarium.GetUniversalTime();
@@ -114,6 +128,24 @@ namespace Kerbcast
             return true;
         }
 
+        /* A kerbal camera whose kerbal left the scene, went out of reach or died goes on, black or with a still portrait for the instants it is given. */
+        private bool KeepPastKerbal(KerbalFaceCamera kfc)
+        {
+            if (kfc.IsKept) return _kept.IsKept(kfc.FlightId);
+            if (!Kept.InForce) return false;
+            uint id = kfc.FlightId;
+            var record = kfc.KeepAs(kfc.LostAt(Planetarium.GetUniversalTime()));
+            if (!_kept.TryKeep(record, out uint? evicted))
+            {
+                _kept.Drop(id);
+                return false;
+            }
+            if (evicted.HasValue) _keptEnded.Add(evicted.Value);
+            kfc.Keep(record.PartEndUt);
+            Debug.Log($"[Kerbcast] kerbal cam={id} kept past its kerbal leaving the scene at UT {record.PartEndUt:F1}");
+            return true;
+        }
+
         /* A live part takes its camera's id back. The kept camera goes first, since the two share a ring file, and before the store lets go of it, so its aims stay ended with its part. */
         private bool ReplaceKept(uint flightId, Vessel craft)
         {
@@ -127,10 +159,12 @@ namespace Kerbcast
         {
             for (int i = _cameras.Count - 1; i >= 0; i--)
             {
-                if (_cameras[i].FlightId != flightId || !(_cameras[i] is KerbcastCamera kc) || !kc.IsKept) continue;
+                var cam = _cameras[i];
+                bool kept = cam is KerbcastCamera kc ? kc.IsKept : cam is KerbalFaceCamera kfc && kfc.IsKept;
+                if (cam.FlightId != flightId || !kept) continue;
                 _cameras.RemoveAt(i);
                 Debug.Log($"[Kerbcast] kept cam={flightId} ends");
-                kc.Dispose();
+                cam.Dispose();
             }
         }
 
@@ -140,6 +174,7 @@ namespace Kerbcast
             _losses.Settle();
             if (_keptProvider != null && _keptProvider.Pending) BringBackKept();
             if (_kept.Count == 0 && _keptEnded.Count == 0) return;
+            FindKeptKerbals();
             Kept.Expire(Planetarium.GetUniversalTime(), _keptEnded);
             for (int i = 0; i < _keptEnded.Count; i++)
                 if (!_kept.IsKept(_keptEnded[i])) DisposeKept(_keptEnded[i]);
@@ -155,6 +190,21 @@ namespace Kerbcast
                 catch (Exception ex) { Debug.LogWarning($"[Kerbcast] cam={kc.FlightId} could not build its layers again: {ex}"); }
                 if (wasThrottled && ReadThrottleDesired()) ApplyMainScreenThrottle();
                 break;
+            }
+        }
+
+        /* Four times a second: a kept kerbal camera whose kerbal is in the scene again shows it live again, and is no longer kept. */
+        private void FindKeptKerbals()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < _kerbalsDueAt) return;
+            _kerbalsDueAt = now + 0.25f;
+            for (int i = 0; i < _cameras.Count; i++)
+            {
+                if (!(_cameras[i] is KerbalFaceCamera kfc) || !kfc.IsKept || !kfc.FoundLive) continue;
+                kfc.Unkeep();
+                _kept.Drop(kfc.FlightId);
+                Debug.Log($"[Kerbcast] kerbal cam={kfc.FlightId} found its kerbal in the scene again");
             }
         }
 

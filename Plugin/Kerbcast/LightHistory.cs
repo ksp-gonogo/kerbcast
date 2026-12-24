@@ -129,6 +129,8 @@ namespace Kerbcast
         internal readonly List<BodySphere> Spheres = new List<BodySphere>();
         /* How its deploying parts and variants looked, or null when none was recorded. */
         internal PartStateHistory States;
+        /* Who sat in which seat, or null while its crew has not been looked at. */
+        internal SeatHistory Seats;
         /*
          * Metres a part reaches beyond its model's own bounds, by part id: a
          * launch clamp's girder stretched down to the ground (ClampHeight).
@@ -250,6 +252,7 @@ namespace Kerbcast
         public const int TrackBytes = 256;
         public const int ChunkBytes = 96;
         private const int StatesBytes = 160;
+        private const int SeatsBytes = 64;
 
         private const long BodyKeyBase = 1L << 32;
         private const long GhostKeyBase = 1L << 40;
@@ -457,7 +460,7 @@ namespace Kerbcast
             {
                 ParentPid = t.ParentPid, EndUt = t.EndUt, EndKind = t.EndKind,
                 MaxSizeM = t.MaxSizeM, EntryCount = t.EntryCount,
-                IsGhost = t.IsGhost, GhostedUt = t.GhostedUt, States = t.States, Reach = t.Reach,
+                IsGhost = t.IsGhost, GhostedUt = t.GhostedUt, States = t.States, Seats = t.Seats, Reach = t.Reach,
             };
             n.Chunks.AddRange(t.Chunks);
             n.Compositions.AddRange(t.Compositions);
@@ -712,6 +715,64 @@ namespace Kerbcast
             }
             _bytes += t.States.Observe(part, module, channel, value, jump, ut);
             if (channel == StateChannel.ClampHeight) Stretch(t, part, value);
+        }
+
+        /*
+         * Craft `pid`'s crew at `ut`, a kerbal to a seat: kept only when it
+         * differs from the crew on record then. `seats` is put in order here.
+         * A craft with no history yet, or one that has ended, keeps nothing.
+         */
+        public void ObserveCrew(uint pid, double ut, List<SeatRecord> seats)
+        {
+            Arrive(ut);
+            var t = Track(CraftKey(pid));
+            if (t == null || t.Ended || seats == null) return;
+            seats.Sort(SeatHistory.Order);
+            if (t.Seats == null)
+            {
+                t.Seats = new SeatHistory();
+                _bytes += SeatsBytes;
+            }
+            long added = t.Seats.Observe(ut, seats);
+            if (added == 0) return;
+            HoldersChanged();
+            _bytes += added;
+            CheckCap();
+        }
+
+        /*
+         * Whether kerbal `kerbal` sat in a seat of any craft at `ut`, and which
+         * craft it was in (`craft`, 0 for none): the craft of its seat, or
+         * when on foot (EVA, an external seat) the craft it was on foot in. It
+         * was not seated only when every craft the ring holds at that instant
+         * has its crew on record then and none seats it; with no answer
+         * `craft` is 0.
+         */
+        public SeatAnswer SeatAt(string kerbal, double ut, out uint craft)
+        {
+            craft = 0;
+            if (string.IsNullOrEmpty(kerbal) || double.IsNaN(ut) || ut < FloorUt) return SeatAnswer.NoRecord;
+            bool any = false, unknown = false;
+            uint onFoot = 0;
+            foreach (var t in _tracks.Values)
+            {
+                if (t.IsBody || !t.HasEntries || ut < t.StartUt || ut > t.EndUt) continue;
+                any = true;
+                var crew = t.Seats?.At(ut);
+                if (crew == null) { unknown = true; continue; }
+                var seat = crew.Find(kerbal);
+                if (seat == null) continue;
+                if (seat == SeatRecord.OnFoot)
+                {
+                    onFoot = t.Pid;
+                    continue;
+                }
+                craft = t.Pid;
+                return SeatAnswer.Seated;
+            }
+            if (!any || unknown) return SeatAnswer.NoRecord;
+            craft = onFoot;
+            return SeatAnswer.NotSeated;
         }
 
         /*
@@ -1140,6 +1201,8 @@ namespace Kerbcast
                 if (t.Compositions.Count > 0) b += CompositionBytes + (long)t.Compositions[t.Compositions.Count - 1].Parts.Length * PartBytes;
                 if (t.States != null)
                     b += StatesBytes + (long)t.States.Lines.Count * (PartStateHistory.LineBytes + 2 * PartStateHistory.CornerBytes);
+                if (t.Seats != null && t.Seats.Records.Count > 0)
+                    b += SeatsBytes + SeatHistory.CostOf(t.Seats.Records[t.Seats.Records.Count - 1]);
             }
             return b;
         }
@@ -1187,6 +1250,7 @@ namespace Kerbcast
                     t.States.Trim(FloorUt);
                     if (n > 0) t.States.Forget(PartsOf(t), FloorUt);
                 }
+                t.Seats?.Trim(FloorUt);
                 int ev = 0;
                 while (ev < t.Events.Count && t.Events[ev].Ut < FloorUt) ev++;
                 if (ev > 0) t.Events.RemoveRange(0, ev);
@@ -1240,6 +1304,7 @@ namespace Kerbcast
                 foreach (var c in t.Chunks) b += ChunkBytes + (long)c.Items.Length * EntryBytes;
                 for (int i = 0; i < t.Compositions.Count; i++) b += CompositionCost(t, i);
                 if (t.States != null) b += StatesBytes + t.States.Bytes;
+                if (t.Seats != null) b += SeatsBytes + t.Seats.Bytes;
             }
             _bytes = b;
         }
@@ -1257,6 +1322,12 @@ namespace Kerbcast
                 var t = kv.Value;
                 Truncate(t, ut);
                 t.States?.Rewind(ut);
+                if (t.Seats != null)
+                {
+                    t.Seats.Rewind(ut);
+                    /* Its crew is looked at again, as for a craft never seen. */
+                    if (t.Seats.Records.Count == 0) t.Seats = null;
+                }
                 int c = t.Compositions.Count;
                 while (c > 0 && t.Compositions[c - 1].Ut > ut) c--;
                 if (c < t.Compositions.Count) t.Compositions.RemoveRange(c, t.Compositions.Count - c);

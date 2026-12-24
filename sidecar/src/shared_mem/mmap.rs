@@ -149,6 +149,8 @@ pub struct ShownStamp {
     pub restart_counter: u32,
     pub pan_yaw: Option<f64>,
     pub pan_pitch: Option<f64>,
+    pub still: bool,
+    pub crew_location: Option<Arc<str>>,
 }
 
 impl ShownStamp {
@@ -159,6 +161,8 @@ impl ShownStamp {
         restart_counter: 0,
         pan_yaw: None,
         pan_pitch: None,
+        still: false,
+        crew_location: None,
     };
 }
 
@@ -215,6 +219,10 @@ struct MetaObject {
     pan_yaw: Option<f64>,
     #[serde(default)]
     pan_pitch: Option<f64>,
+    #[serde(default)]
+    still: bool,
+    #[serde(default)]
+    crew_location: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -239,6 +247,8 @@ fn parse_meta(bytes: &[u8]) -> SlotMeta {
                 restart_counter: o.restart_counter,
                 pan_yaw: o.pan_yaw,
                 pan_pitch: o.pan_pitch,
+                still: o.still,
+                crew_location: o.crew_location.map(Arc::from),
             };
             (o.anchors, o.boundary_m, o.command, shown)
         }
@@ -1215,7 +1225,22 @@ mod tests {
                 restart_counter: 3,
                 pan_yaw: Some(-12.5),
                 pan_pitch: Some(0.0),
+                still: false,
+                crew_location: None,
             }
+        );
+        let still = parse_meta(
+            br#"{"fromRecord":true,"restartCounter":2,"still":true,"crewLocation":"seat"}"#,
+        )
+        .shown;
+        assert_eq!(
+            still.crew_location.as_deref(),
+            Some("seat"),
+            "a kerbal camera's crew location reads back"
+        );
+        assert!(
+            still.still && still.from_record && still.undrawn_reason.is_none(),
+            "a kerbal camera's still reads as one"
         );
     }
 

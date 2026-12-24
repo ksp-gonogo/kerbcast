@@ -40,7 +40,7 @@ describe("FrameStampStore", () => {
 
   it("carries which instant a frame shows and how it was aimed", () => {
     const store = new FrameStampStore();
-    const shown = { fromRecord: true, undrawnReason: "nearTerrain", restartCounter: 3, panYaw: -12.5, panPitch: 0 };
+    const shown = { fromRecord: true, undrawnReason: "nearTerrain", restartCounter: 3, panYaw: -12.5, panPitch: 0, still: true, crewLocation: "eva" };
     store.record({ flightId: 1, rtpTimestamp: 5, captureUt: 1, captureEpoch: 0, ...shown });
     expect(store.lookup(1, 5)).toEqual({ ut: 1, epoch: 0, ...shown });
   });

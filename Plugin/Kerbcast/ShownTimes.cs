@@ -4,7 +4,7 @@ using Kerbcast.Api;
 
 namespace Kerbcast
 {
-    /* What a part camera does with the capture it is about to make. */
+    /* What a part or kerbal camera does with the capture it is about to make. */
     internal enum ShownStep
     {
         /* Draws the scene as it stands. */
@@ -34,12 +34,14 @@ namespace Kerbcast
     {
         None,
         Part,
-        /* A command feed or a kerbal camera. */
+        /* A kerbal camera, which shows a still portrait for an earlier instant. */
+        Kerbal,
+        /* A command feed. */
         Other,
     }
 
     /*
-     * Which instant each part camera shows, by wire id rather than by camera,
+     * Which instant each part or kerbal camera shows, by wire id rather than by camera,
      * so a camera disposed when the player switches craft and rebuilt on the
      * way back neither forgets its clock nor replays what it already drew.
      * The authority owns one per scene and clears it when the lock is taken
@@ -81,7 +83,7 @@ namespace Kerbcast
             if (!commandLock.Holds(owner)) return ShownTimeResult.NotLockHolder;
             commandLock.Heartbeat(realNow);
             if (camera == ShownCamera.None) return ShownTimeResult.UnknownCamera;
-            if (camera != ShownCamera.Part) return ShownTimeResult.NotSupported;
+            if (camera != ShownCamera.Part && camera != ShownCamera.Kerbal) return ShownTimeResult.NotSupported;
             if (shown != null && !Valid(shown)) return ShownTimeResult.BadNumber;
             if (shown != null && !lightSpeed) return ShownTimeResult.NoLightSpeed;
             var e = Of(id);

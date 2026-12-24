@@ -142,6 +142,54 @@ namespace Kerbcast
             }
         }
 
+        private const byte CrewFormat = 1;
+
+        /* A kept kerbal camera's record (KeptCameraRecord.Kerbal), which has no part to describe. */
+        public static byte[] WriteCrew(KeptCameraRecord r)
+        {
+            using (var ms = new MemoryStream())
+            using (var w = new BinaryWriter(ms, Encoding.UTF8))
+            {
+                w.Write(CrewFormat);
+                w.Write(r.FlightId);
+                w.Write(r.PartEndUt);
+                w.Write(r.Kerbal ?? "");
+                w.Write(r.KerbalPersistentId);
+                Text(w, r.CameraName);
+                Text(w, r.VesselName);
+                Text(w, r.CrewLocation);
+                w.Flush();
+                return ms.ToArray();
+            }
+        }
+
+        /* WriteCrew's record in `data`, or null with why. Never throws. */
+        public static KeptCameraRecord ReadCrew(byte[] data, out string error)
+        {
+            error = null;
+            try
+            {
+                using (var r = new BinaryReader(new MemoryStream(data, false), Encoding.UTF8))
+                {
+                    byte format = r.ReadByte();
+                    if (format != CrewFormat) throw new InvalidDataException($"kept kerbal camera format {format}");
+                    var record = new KeptCameraRecord { FlightId = r.ReadUInt32(), PartEndUt = Finite(r.ReadDouble()), Kerbal = r.ReadString() };
+                    if (record.Kerbal.Length == 0) throw new InvalidDataException("no kerbal");
+                    record.KerbalPersistentId = r.ReadUInt32();
+                    record.CameraName = Text(r);
+                    record.VesselName = Text(r);
+                    record.CrewLocation = Text(r);
+                    if (r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException("bytes after the record");
+                    return record;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetType().Name + ": " + ex.Message;
+                return null;
+            }
+        }
+
         private static void Text(BinaryWriter w, string s)
         {
             w.Write(s != null);

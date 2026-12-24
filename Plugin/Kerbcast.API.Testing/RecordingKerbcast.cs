@@ -174,10 +174,28 @@ namespace Kerbcast.Api.Testing
             return owner.Command.KeptHistoryS > 0 ? Select(v => !double.IsNaN(v.PartEndUt)) : new CameraView[0];
         }
 
+        /** <summary>Added kerbal cameras: those whose PartEndUt is NaN, and the kept ones (PartEndUt set) while the history is kept.</summary> */
+        public IReadOnlyList<CameraView> CrewCameras()
+        {
+            owner.Enter("CrewCameras", ApiFeature.CrewStill);
+            owner.Record("CrewCameras");
+            var result = new List<CameraView>();
+            foreach (var v in views)
+                if (IsCrewListed(v)) result.Add(v.Clone());
+            return result;
+        }
+
+        /* Whether CrewCameras lists `v` now, with crew stills supported: the only way a kerbal camera is reached. */
+        internal bool IsCrewListed(CameraView v) =>
+            v != null && v.Kind == CameraKind.Kerbal && owner.Supports(ApiFeature.CrewStill)
+            && (double.IsNaN(v.PartEndUt) || owner.Command.KeptHistoryS > 0);
+
+        /** <summary>As Kerbcast's: a part camera or command feed, never a kerbal camera.</summary> */
         public CameraView View(uint flightId)
         {
             owner.Enter("View", ApiFeature.CameraControl);
-            return Find(flightId)?.Clone();
+            var v = Find(flightId);
+            return v == null || v.Kind == CameraKind.Kerbal ? null : v.Clone();
         }
 
         public bool SetFov(uint flightId, double fov)

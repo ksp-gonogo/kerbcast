@@ -93,6 +93,9 @@ namespace Kerbcast
         private readonly List<PendingEnd> _pendingRecover = new List<PendingEnd>();
         private readonly System.Random _stagger = new System.Random();
         private readonly HashSet<uint> _dirtyComposition = new HashSet<uint>();
+        /* Craft whose crew the game says changed (a boarding, an EVA, a transfer): looked at on the next tick. */
+        private readonly HashSet<uint> _dirtyCrew = new HashSet<uint>();
+        private readonly List<SeatRecord> _crew = new List<SeatRecord>();
         /* Craft whose parts changed last tick: KSP may only now have worked out their new centre of mass. */
         private readonly HashSet<uint> _settling = new HashSet<uint>();
         private readonly List<uint> _due = new List<uint>();
@@ -168,6 +171,7 @@ namespace Kerbcast
             GameEvents.onVesselLoaded.Add(OnLoaded);
             GameEvents.onVesselUnloaded.Add(OnUnloaded);
             GameEvents.onVesselWasModified.Add(OnModified);
+            GameEvents.onVesselCrewWasModified.Add(OnCrewModified);
             GameEvents.onVesselPersistentIdChanged.Add(OnPersistentIdChanged);
             GameEvents.onCrewBoardVessel.Add(OnBoard);
             GameEvents.onCrewOnEva.Add(OnEva);
@@ -209,6 +213,7 @@ namespace Kerbcast
             GameEvents.onVesselLoaded.Remove(OnLoaded);
             GameEvents.onVesselUnloaded.Remove(OnUnloaded);
             GameEvents.onVesselWasModified.Remove(OnModified);
+            GameEvents.onVesselCrewWasModified.Remove(OnCrewModified);
             GameEvents.onVesselPersistentIdChanged.Remove(OnPersistentIdChanged);
             GameEvents.onCrewBoardVessel.Remove(OnBoard);
             GameEvents.onCrewOnEva.Remove(OnEva);
@@ -294,6 +299,7 @@ namespace Kerbcast
             _savedStatesTaken = false;
 
             TakeChangedCompositions(ut, deRot);
+            TakeChangedCrews(ut);
 
             var vessels = FlightGlobals.Vessels;
             for (int i = 0; i < vessels.Count; i++)
@@ -452,6 +458,53 @@ namespace Kerbcast
             if (added && v.packed && known) _packedDepartures++;
             var track = History.Track(key);
             if (track != null && track.Compositions.Count == 0) TakeComposition(v, ut);
+            /* A craft new to the record, or whose crew a rewind or an older save left it without, has its crew looked at at once. */
+            if (track != null && track.HasEntries && track.Seats == null && !track.Ended) TakeCrew(v, ut);
+        }
+
+        private void TakeChangedCrews(double ut)
+        {
+            if (_dirtyCrew.Count == 0) return;
+            foreach (var pid in _dirtyCrew)
+            {
+                if (!FlightGlobals.PersistentVesselIds.TryGetValue(pid, out var v) || !Recordable(v) || Lingering(v)) continue;
+                try { TakeCrew(v, ut); }
+                catch (Exception ex) { Warn($"crew of '{v.vesselName}' failed: {ex.Message}"); }
+            }
+            _dirtyCrew.Clear();
+        }
+
+        /*
+         * Who sits in which seat of the craft: a loaded craft's parts, or a
+         * craft outside the scene from its save. A kerbal on EVA, or in an
+         * external seat, is in the craft but sits in no cabin (OnFoot).
+         */
+        private void TakeCrew(Vessel v, double ut)
+        {
+            _crew.Clear();
+            if (v.loaded && v.parts != null)
+            {
+                foreach (var p in v.parts)
+                    if (p != null && p.partInfo != null) AddCrew(p.persistentId, p.partInfo.name, p.protoModuleCrew, v.isEVA);
+            }
+            else if (v.protoVessel?.protoPartSnapshots != null)
+            {
+                foreach (var pps in v.protoVessel.protoPartSnapshots)
+                    if (pps != null) AddCrew(pps.persistentId, pps.partName, pps.protoModuleCrew, v.isEVA);
+            }
+            History.ObserveCrew(v.persistentId, ut, _crew);
+        }
+
+        private void AddCrew(uint part, string partName, List<ProtoCrewMember> crew, bool eva)
+        {
+            if (crew == null || crew.Count == 0) return;
+            bool onFoot = eva || (partName != null && partName.StartsWith("kerbalEVA", StringComparison.Ordinal));
+            foreach (var pcm in crew)
+            {
+                if (pcm == null || string.IsNullOrEmpty(pcm.name)) continue;
+                byte seat = onFoot ? SeatRecord.OnFoot : (byte)Math.Max(0, Math.Min(SeatRecord.OnFoot - 1, pcm.seatIdx));
+                _crew.Add(new SeatRecord { Kerbal = pcm.name, Part = part, Seat = seat });
+            }
         }
 
         /*
@@ -507,6 +560,8 @@ namespace Kerbcast
             if (now < w.Due) return;
             /* The first gap is a random part of the interval, so craft do not all fall due on one tick. */
             w.Due = now + (w.Fresh ? (float)_stagger.NextDouble() : 1f) * StateIntervalS;
+            /* Crew can leave a seat with no event, as when a part breaks off with a kerbal in it. */
+            TakeCrew(v, ut);
             bool fresh = w.Fresh;
             w.Fresh = false;
             for (int i = w.Modules.Count - 1; i >= 0; i--)
@@ -879,8 +934,11 @@ namespace Kerbcast
             foreach (var r in KeptCameraStore.All())
             {
                 if (count >= KeptCameras.MaxKept) break;
-                if (r.PartEndUt < floor || r.PartEndUt > ut || r.Mount?.Chain == null) continue;
-                node.AddValue(KeptKey, LightHistory.ToSaveText(KeptCameraSave.Write(r)));
+                if (r.PartEndUt < floor || r.PartEndUt > ut) continue;
+                /* A kerbal camera under a key of its own, which versions that keep only part cameras pass over. */
+                if (r.Kerbal != null) node.AddValue(KeptCrewKey, LightHistory.ToSaveText(KeptCameraSave.WriteCrew(r)));
+                else if (r.Mount?.Chain != null) node.AddValue(KeptKey, LightHistory.ToSaveText(KeptCameraSave.Write(r)));
+                else continue;
                 count++;
             }
             node.AddValue(KeptCountKey, count);
@@ -888,6 +946,7 @@ namespace Kerbcast
         }
 
         private const string KeptKey = "kept";
+        private const string KeptCrewKey = "keptCrew";
         private const string KeptCountKey = "keptCameras";
 
         /*
@@ -913,6 +972,20 @@ namespace Kerbcast
                     Debug.LogWarning($"{Tag} a kept camera in the save could not be read: {error}");
                 }
                 else if (r.PartEndUt > loadUt || !PastLens.Reaches(History, r.Mount.CraftPersistentId, r.Mount.PartPersistentId, r.PartEndUt)) unreached++;
+                else records.Add(r);
+            }
+            foreach (string text in node.GetValues(KeptCrewKey))
+            {
+                KeptCameraRecord r = null;
+                string error = null;
+                try { r = KeptCameraSave.ReadCrew(LightHistory.FromSaveText(text), out error); }
+                catch (Exception ex) { error = ex.Message; }
+                if (r == null)
+                {
+                    unread++;
+                    Debug.LogWarning($"{Tag} a kept kerbal camera in the save could not be read: {error}");
+                }
+                else if (r.PartEndUt > loadUt || r.PartEndUt < History.FloorUt) unreached++;
                 else records.Add(r);
             }
             KeptCameraStore.Restore(CurrentGameIdentity(), records);
@@ -1109,7 +1182,15 @@ namespace Kerbcast
 
         private void OnModified(Vessel v)
         {
-            if (v != null && History.Active) _dirtyComposition.Add(v.persistentId);
+            if (v == null || !History.Active) return;
+            _dirtyComposition.Add(v.persistentId);
+            /* A dock moves crew between craft with no crew event of its own. */
+            _dirtyCrew.Add(v.persistentId);
+        }
+
+        private void OnCrewModified(Vessel v)
+        {
+            if (v != null && History.Active) _dirtyCrew.Add(v.persistentId);
         }
 
         /* Fired for a dock or claw merge (absorbed, survivor), and when KSP gives

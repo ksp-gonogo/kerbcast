@@ -14,6 +14,7 @@
     <Compile Include="../Kerbcast/LightHistoryHolders.cs" />
     <Compile Include="../Kerbcast/MotionLine.cs" />
     <Compile Include="../Kerbcast/PartStateHistory.cs" />
+    <Compile Include="../Kerbcast/SeatHistory.cs" />
     <Compile Include="../Kerbcast/ChuteLook.cs" />
     <Compile Include="../Kerbcast/ShroudLook.cs" />
     <Compile Include="../Kerbcast/ClampLook.cs" />

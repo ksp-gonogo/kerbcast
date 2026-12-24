@@ -69,7 +69,12 @@ export interface FrameStampExtras {
    * black frame that stands for no instant (see `ut`).
    */
   fromRecord?: boolean;
-  /** Why the frame is black; take a value you do not know as `"unknown"`. Absent when it has a picture. */
+  /**
+   * Why the frame is black; take a value you do not know as `"unknown"`. Absent when it has a picture. It belongs to
+   * this frame alone: a later frame of the same feed can carry another reason, or a picture, so a caption follows it
+   * frame by frame. A kerbal camera's `"noStill"` turns into a picture once a portrait is taken, and `"notSeated"`
+   * once the shown instant reaches a moment its kerbal sat in a seat.
+   */
   undrawnReason?: string;
   /**
    * Changes when the camera's picture starts again from another instant, so
@@ -80,6 +85,13 @@ export interface FrameStampExtras {
   /** The pan the frame was drawn with, degrees; absent for a camera that does not pan. */
   panYaw?: number;
   panPitch?: number;
+  /** Set when the picture is a kerbal camera's still portrait standing in for its view of `ut`, not a moving picture of it. */
+  still?: boolean;
+  /**
+   * Where a kerbal camera's kerbal is as the frame shows it, at `ut`: `"seat"` or `"eva"`, the values of the camera
+   * list's `crewLocation`. Take a value you do not know as unknown. Absent when not known, and for other cameras.
+   */
+  crewLocation?: string;
 }
 
 /** A frame the browser presented on a watched video element. */
@@ -151,6 +163,8 @@ function extrasOf(stamp: FrameStampPayload): FrameStampExtras | null {
   if (stamp.restartCounter != null) extras.restartCounter = stamp.restartCounter;
   if (stamp.panYaw != null) extras.panYaw = stamp.panYaw;
   if (stamp.panPitch != null) extras.panPitch = stamp.panPitch;
+  if (stamp.still != null) extras.still = stamp.still;
+  if (stamp.crewLocation != null) extras.crewLocation = stamp.crewLocation;
   return Object.keys(extras).length ? extras : null;
 }
 

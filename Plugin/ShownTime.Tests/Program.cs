@@ -90,6 +90,7 @@ static partial class Program
         PastFailureTests();
         GlareSourceTests();
         GlareOverlapTests();
+        CrewStillTests();
         Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
     }
@@ -178,7 +179,7 @@ static partial class Program
         Check(r.Set(7, Clock(1, 1), "modB") == ShownTimeResult.NotLockHolder && r.Set(7, null, null) == ShownTimeResult.NotLockHolder, "only the lock's holder sets a shown time");
         Check(new ShownTimes(() => 0).Set(NewLock(), 7, ShownCamera.Part, true, null, "modA", 0) == ShownTimeResult.NotLockHolder, "with nobody holding it nobody may");
         Check(r.Set(9, Clock(1, 1), camera: ShownCamera.None) == ShownTimeResult.UnknownCamera, "an id with no camera now is UnknownCamera");
-        Check(r.Set(9, null, camera: ShownCamera.Other) == ShownTimeResult.NotSupported, "a command feed or kerbal camera is NotSupported");
+        Check(r.Set(9, null, camera: ShownCamera.Other) == ShownTimeResult.NotSupported, "a command feed is NotSupported");
         r.Set(7, Clock(1000, 900));
         Check(r.Set(7, Clock(double.NaN, 1)) == ShownTimeResult.BadNumber && r.Set(7, Clock(1, double.PositiveInfinity)) == ShownTimeResult.BadNumber
             && r.Set(7, Clock(1, 1, -0.5)) == ShownTimeResult.BadNumber && r.Set(7, Clock(1, 1, double.NaN)) == ShownTimeResult.BadNumber

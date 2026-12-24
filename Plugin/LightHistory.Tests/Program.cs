@@ -2333,6 +2333,135 @@ PartRecord[] Parts(uint first, int count)
     Check(h.Track(13).States.HeatParts.Count == 0, "a rewind to before both forgets the part had heat");
 }
 
+/* ---- Who sat in which seat ---- */
+{
+    var r = new DVec3(700000, 0, 0);
+    var v = new DVec3(0, 2300, 0);
+    List<SeatRecord> Crew(params (string kerbal, uint part, byte seat)[] seats) =>
+        seats.Select(s => new SeatRecord { Kerbal = s.kerbal, Part = s.part, Seat = s.seat }).ToList();
+    void Board(LightHistory ring, uint pid, double ut) => ring.Sample(LightHistory.CraftKey(pid), State(ut, Kerbin, r + new DVec3(pid * 10, 0, 0), v), false, false);
+
+    var h = NewRing();
+    Board(h, 1, 100);
+    Board(h, 2, 100);
+    h.ObserveCrew(1, 100, Crew(("Bill", 10, 1), ("Jeb", 10, 0)));
+    h.ObserveCrew(2, 100, Crew());
+    long bytes = h.Bytes;
+    h.ObserveCrew(1, 120, Crew(("Jeb", 10, 0), ("Bill", 10, 1)));
+    Check(h.Track(1).Seats.Records.Count == 1 && h.Bytes == bytes, "the same crew in another order adds nothing");
+    Check(h.SeatAt("Jeb", 150, out uint craft) == SeatAnswer.Seated && craft == 1, "a kerbal on record in a seat is seated, on its craft");
+    Check(h.SeatAt("Jeb", 50, out _) == SeatAnswer.NoRecord, "before the record starts there is no answer");
+    Check(h.SeatAt("Val", 150, out _) == SeatAnswer.NotSeated, "a kerbal in no seat of any craft on record is not seated");
+
+    /* Jeb goes out on EVA at 200: a new craft with nobody seated, and one seat fewer on the ship. */
+    Board(h, 3, 200);
+    h.ObserveCrew(3, 200, Crew());
+    h.ObserveCrew(1, 200, Crew(("Bill", 10, 1)));
+    Check(h.SeatAt("Jeb", 199.9, out _) == SeatAnswer.Seated && h.SeatAt("Jeb", 200, out _) == SeatAnswer.NotSeated,
+        "a kerbal who went out is seated up to the change and not after");
+    /* Val boards at 260, and the ship is destroyed at 300. */
+    h.ObserveCrew(1, 260, Crew(("Bill", 10, 1), ("Val", 10, 0)));
+    h.Destroyed(1, 300, h.Generation);
+    Check(h.SeatAt("Val", 255, out _) == SeatAnswer.NotSeated, "a kerbal who boards after the instant was not seated at it");
+    Check(h.SeatAt("Bill", 299, out _) == SeatAnswer.Seated && h.SeatAt("Val", 280, out _) == SeatAnswer.Seated,
+        "a kerbal who died after the instant was seated at it");
+    Check(h.SeatAt("Bill", 301, out _) == SeatAnswer.NotSeated, "after the craft's end nobody sits in it");
+    h.ObserveCrew(1, 310, Crew(("Bill", 10, 1)));
+    Check(h.Track(1).Seats.Records.Count == 3, "a craft that has ended keeps no more crew");
+
+    /* On foot: an EVA kerbal is in its own craft but in no seat, and a boarding moves it back. */
+    var foot = NewRing();
+    Board(foot, 1, 100);
+    foot.ObserveCrew(1, 100, Crew(("Jeb", 10, 0)));
+    Board(foot, 5, 200);
+    foot.ObserveCrew(5, 200, Crew(("Jeb", 50, SeatRecord.OnFoot)));
+    foot.ObserveCrew(1, 200, Crew());
+    Check(foot.SeatAt("Jeb", 250, out uint evaCraft) == SeatAnswer.NotSeated && evaCraft == 5, "a kerbal on EVA is not seated, and is in its EVA craft");
+    foot.ObserveCrew(1, 300, Crew(("Jeb", 10, 0)));
+    foot.Destroyed(5, 300, foot.Generation);
+    Check(foot.SeatAt("Jeb", 310, out uint aboard) == SeatAnswer.Seated && aboard == 1, "boarding again seats it in the ship");
+    Check(foot.SeatAt("Jeb", 150, out uint first) == SeatAnswer.Seated && first == 1 && foot.SeatAt("Jeb", 50, out uint none) == SeatAnswer.NoRecord && none == 0,
+        "the craft follows the instant asked about, and is none with no record");
+    Check(foot.SeatAt("Val", 250, out uint nowhere) == SeatAnswer.NotSeated && nowhere == 0, "a kerbal in no craft is in none");
+    foot.ObserveCrew(1, 400, Crew(("Jeb", 10, 0), ("Bill", 11, SeatRecord.OnFoot)));
+    Check(foot.SeatAt("Bill", 410, out uint seatCraft) == SeatAnswer.NotSeated && seatCraft == 1, "an external seat is on foot, in the craft of the seat");
+    var reloaded = NewRing();
+    reloaded.Load(foot.Save(410, 1 << 20, out _), 410, out string footError);
+    Check(footError == null && reloaded.SeatAt("Jeb", 250, out uint savedEva) == SeatAnswer.NotSeated && savedEva == 5,
+        "being on foot is kept through a save");
+
+    /* A craft whose crew was never looked at leaves no answer for anyone it might hold. */
+    var unknown = NewRing();
+    Board(unknown, 1, 100);
+    Board(unknown, 4, 100);
+    unknown.ObserveCrew(1, 100, Crew(("Jeb", 10, 0)));
+    Check(unknown.SeatAt("Val", 150, out _) == SeatAnswer.NoRecord && unknown.SeatAt("Jeb", 150, out _) == SeatAnswer.Seated,
+        "a craft with no crew on record makes not seated unknown, but a seat on record still counts");
+
+    /* The same instant: the later word wins. */
+    var same = NewRing();
+    Board(same, 1, 100);
+    same.ObserveCrew(1, 100, Crew(("Jeb", 10, 0)));
+    same.ObserveCrew(1, 130, Crew());
+    same.ObserveCrew(1, 130, Crew(("Jeb", 10, 0)));
+    Check(same.Track(1).Seats.Records.Count == 1, "a change taken back at the same instant leaves one record");
+
+    /* Rewind. */
+    var back = NewRing();
+    Board(back, 1, 100);
+    back.ObserveCrew(1, 100, Crew(("Jeb", 10, 0)));
+    Board(back, 1, 200);
+    back.ObserveCrew(1, 200, Crew());
+    back.Rewind(150);
+    Check(back.Track(1).Seats.Records.Count == 1 && back.SeatAt("Jeb", 149, out _) == SeatAnswer.Seated, "a rewind drops the crew changes after it");
+    back.Rewind(50);
+    Check(back.Track(1) == null || back.Track(1).Seats == null, "a rewind before the first record leaves the crew to be looked at again");
+
+    /* Trim: the record in force at the floor stays. */
+    var trimmed = NewRing();
+    Board(trimmed, 1, 100);
+    trimmed.ObserveCrew(1, 100, Crew(("Jeb", 10, 0)));
+    trimmed.ObserveCrew(1, 500, Crew(("Bill", 10, 0)));
+    trimmed.ObserveCrew(1, 1500, Crew(("Val", 10, 0)));
+    Board(trimmed, 1, 2000);
+    trimmed.Trim(2000);
+    var kept = trimmed.Track(1).Seats.Records;
+    Check(trimmed.FloorUt > 500 && trimmed.FloorUt < 1500 && kept.Count == 2 && kept[0].Ut == 500,
+        $"a trim keeps the crew in force at the floor ({trimmed.FloorUt:F0}) and what came after");
+    Check(trimmed.SeatAt("Bill", trimmed.FloorUt + 1, out _) == SeatAnswer.Seated && trimmed.SeatAt("Jeb", trimmed.FloorUt - 1, out _) == SeatAnswer.NoRecord,
+        "a read at the floor still works, and none below it");
+
+    /* Save and load. */
+    var saved = h.Save(400, 1 << 20, out _);
+    var read = NewRing();
+    Check(read.Load(saved, 400, out string seatErr) && seatErr == null && read.LoadNote == null, $"a save with crew loads ({seatErr})");
+    bool alike = true;
+    foreach (var kerbal in new[] { "Jeb", "Bill", "Val", "Nobody" })
+        for (double ut = 90; ut <= 320; ut += 2.5)
+            alike &= h.SeatAt(kerbal, ut, out uint a) == read.SeatAt(kerbal, ut, out uint b) && a == b;
+    Check(alike, "every kerbal reads the same seat at every instant after a load");
+    Check(ReferenceEquals(read.Track(1).Seats.Records[0].Seats[1].Kerbal, read.Track(1).Seats.Records[1].Seats[0].Kerbal),
+        "a name read back many times is kept once");
+    int seatSection = saved.AsSpan().LastIndexOf("SEAT"u8);
+    var withoutSeats = NewRing();
+    Check(seatSection > 0 && withoutSeats.Load(saved.AsSpan(0, seatSection).ToArray(), 400, out _) && withoutSeats.LoadNote == null
+        && withoutSeats.Track(1).Seats == null && withoutSeats.SeatAt("Jeb", 150, out _) == SeatAnswer.NoRecord,
+        "a save from before crew was recorded loads, and has no answer for who sat where");
+    var shippedSeats = NewRing();
+    Check(shippedSeats.Load(LightHistory.FromSaveText(OldSave.Text), 200, out _) && shippedSeats.SeatAt("Jeb", 150, out _) == SeatAnswer.NoRecord,
+        "a save written by version 1.13.2 has no answer for who sat where");
+    var partSave = h.Save(400, 1 << 20, out _);
+    var loadedEarly = NewRing();
+    loadedEarly.Load(partSave, 230, out _);
+    Check(loadedEarly.SeatAt("Val", 270, out _) == SeatAnswer.NotSeated && loadedEarly.Track(1).Seats.Records.Count == 2,
+        "a load at an earlier instant drops the crew changes after it");
+    var hurtSeats = (byte[])saved.Clone();
+    hurtSeats[seatSection + 12] ^= 0x7F;
+    var hurtRing = NewRing();
+    Check(hurtRing.Load(hurtSeats, 400, out string hurtErr) && hurtErr == null && hurtRing.TrackCount == h.TrackCount && hurtRing.Track(1).Seats == null,
+        "damage in the crew section drops the crew and keeps the craft");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;
 

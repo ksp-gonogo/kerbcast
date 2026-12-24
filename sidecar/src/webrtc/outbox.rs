@@ -177,6 +177,8 @@ impl Outbox {
                 .then_some(capture.shown.restart_counter),
             pan_yaw: capture.shown.pan_yaw,
             pan_pitch: capture.shown.pan_pitch,
+            still: capture.shown.still.then_some(true),
+            crew_location: capture.shown.crew_location.as_deref().map(String::from),
         });
     }
 

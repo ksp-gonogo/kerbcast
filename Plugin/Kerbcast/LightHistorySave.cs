@@ -20,8 +20,8 @@ namespace Kerbcast
      * anything after the load UT; anything it cannot trust leaves the ring
      * empty instead. Pure, so the format is tested headless.
      *
-     * How the parts looked, which engines ran and where the cameras pointed
-     * follow the tracks as tagged sections. A version that knows only the
+     * How the parts looked, which engines ran, where the cameras pointed and
+     * who sat in which seat follow the tracks as tagged sections. A version that knows only the
      * tracks stops reading before them, and one that meets a tag it does not
      * know skips it, so the format number stays and saves move both ways
      * between versions.
@@ -38,16 +38,21 @@ namespace Kerbcast
         private const int CompositionHeaderBytes = 8 + 3 * 4 + 1;
         private const int PartFixedBytes = 4 + 8 * 4;
         private const int SavedEventBytes = 8 + 1 + 4;
-        /* "STAT" and "AIMS" as the bytes of the file. */
+        /* "STAT", "AIMS" and "SEAT" as the bytes of the file. */
         private const uint StatesTag = 0x54415453;
         private const uint AimsTag = 0x534D4941;
+        private const uint SeatsTag = 0x54414553;
         private const int SectionHeaderBytes = 4 + 4;
-        private const int SectionsBytes = 2 * (SectionHeaderBytes + 4);
+        private const int SectionsBytes = 3 * (SectionHeaderBytes + 4);
         private const int SavedStatesHeaderBytes = 8 + 4;
         private const int SavedStateBytes = 4 + 1 + 1 + 4;
         private const int SavedStateCornerBytes = 8 + 4;
         private const int SavedAimBytes = 4 + 4;
         private const int SavedAimCornerBytes = 8 + 3 * 4;
+        private const int SavedSeatsHeaderBytes = 8 + 4;
+        private const int SavedCrewBytes = 8 + 4;
+        /* A seat's part and index; its kerbal's name follows, sized on its own. */
+        private const int SavedSeatFixedBytes = 4 + 1;
         /* A body index past this is damage, not a body, while the bodies are not yet known. */
         private const int MaxBodyIndex = 4096;
 
@@ -180,10 +185,22 @@ namespace Kerbcast
                 foreach (var line in t.States.Lines.Values)
                     size += SavedStateBytes + (long)(line.Count - line.FirstAt(floor)) * SavedStateCornerBytes;
             }
+            if (HasSeats(t))
+            {
+                size += SavedSeatsHeaderBytes;
+                var records = t.Seats.Records;
+                for (int k = t.Seats.FirstAt(floor); k < records.Count; k++)
+                {
+                    size += SavedCrewBytes;
+                    foreach (var seat in records[k].Seats) size += SavedSeatFixedBytes + StringBytes(seat.Kerbal ?? "");
+                }
+            }
             return size;
         }
 
         private static bool HasStates(HistoryTrack t) => t.States != null && t.States.Lines.Count > 0;
+
+        private static bool HasSeats(HistoryTrack t) => t.Seats != null && t.Seats.Records.Count > 0;
 
         private static bool AimKept(MotionLine line, double floor) => line.Count > 0 && !(line.Closed && line.LastUt < floor);
 
@@ -252,6 +269,9 @@ namespace Kerbcast
                 start = BeginSection(w, AimsTag);
                 WriteAims(w, floor);
                 EndSection(w, start);
+                start = BeginSection(w, SeatsTag);
+                WriteSeats(w, keep, floor);
+                EndSection(w, start);
                 w.Flush();
                 return ms.ToArray();
             }
@@ -301,6 +321,32 @@ namespace Kerbcast
             }
         }
 
+        private static void WriteSeats(BinaryWriter w, List<HistoryTrack> tracks, double floor)
+        {
+            int count = 0;
+            foreach (var t in tracks) if (HasSeats(t)) count++;
+            w.Write(count);
+            foreach (var t in tracks)
+            {
+                if (!HasSeats(t)) continue;
+                var records = t.Seats.Records;
+                int first = t.Seats.FirstAt(floor);
+                w.Write(t.Key);
+                w.Write(records.Count - first);
+                for (int k = first; k < records.Count; k++)
+                {
+                    w.Write(records[k].Ut);
+                    w.Write(records[k].Seats.Length);
+                    foreach (var seat in records[k].Seats)
+                    {
+                        w.Write(seat.Part);
+                        w.Write(seat.Seat);
+                        w.Write(seat.Kerbal ?? "");
+                    }
+                }
+            }
+        }
+
         private void WriteAims(BinaryWriter w, double floor)
         {
             int count = 0;
@@ -339,6 +385,7 @@ namespace Kerbcast
                     if (length < 0 || end > stream.Length) throw new InvalidDataException($"section of {length} bytes");
                     if (tag == StatesTag) ReadStates(r);
                     else if (tag == AimsTag) ReadAims(r);
+                    else if (tag == SeatsTag) ReadSeats(r);
                     else stream.Position = end;
                     if (stream.Position != end) throw new InvalidDataException($"section ends at {stream.Position}, not {end}");
                 }
@@ -346,7 +393,11 @@ namespace Kerbcast
             catch (Exception ex)
             {
                 LoadNote = ex.GetType().Name + ": " + ex.Message;
-                foreach (var t in _tracks.Values) t.States = null;
+                foreach (var t in _tracks.Values)
+                {
+                    t.States = null;
+                    t.Seats = null;
+                }
                 Aims.Clear();
             }
         }
@@ -378,6 +429,39 @@ namespace Kerbcast
                     }
                     t.States.Restore(at, line);
                 }
+            }
+        }
+
+        private void ReadSeats(BinaryReader r)
+        {
+            var names = new Dictionary<string, string>();
+            int tracks = Count(r, SavedSeatsHeaderBytes);
+            for (int n = 0; n < tracks; n++)
+            {
+                long key = r.ReadInt64();
+                var t = Track(key);
+                if (t == null || t.IsBody || t.Seats != null) throw new InvalidDataException($"seats for track {key}");
+                int records = Count(r, SavedCrewBytes);
+                if (records == 0) throw new InvalidDataException($"track {key} has no crew record");
+                var seats = new SeatHistory();
+                for (int k = 0; k < records; k++)
+                {
+                    double ut = r.ReadDouble();
+                    if (!Finite(ut) || (k > 0 && ut < seats.Records[k - 1].Ut)) throw new InvalidDataException($"track {key} crew record {k}");
+                    var crew = new SeatRecord[Count(r, SavedSeatFixedBytes + 1)];
+                    for (int i = 0; i < crew.Length; i++)
+                    {
+                        uint part = r.ReadUInt32();
+                        byte seat = r.ReadByte();
+                        string name = r.ReadString();
+                        if (name.Length == 0) throw new InvalidDataException($"track {key} crew record {k} has a seat with no kerbal");
+                        if (names.TryGetValue(name, out var shared)) name = shared;
+                        else names[name] = name;
+                        crew[i] = new SeatRecord { Kerbal = name, Part = part, Seat = seat };
+                    }
+                    seats.Restore(new CrewRecord { Ut = ut, Seats = crew });
+                }
+                t.Seats = seats;
             }
         }
 
@@ -518,6 +602,7 @@ namespace Kerbcast
                 if (t.HasEntries) latest = Math.Max(latest, t.Last.Ut);
                 if (t.Compositions.Count > 0) latest = Math.Max(latest, t.Compositions[t.Compositions.Count - 1].Ut);
                 if (t.Events.Count > 0) latest = Math.Max(latest, t.Events[t.Events.Count - 1].Ut);
+                if (HasSeats(t)) latest = Math.Max(latest, t.Seats.Records[t.Seats.Records.Count - 1].Ut);
                 if (t.Ended) latest = Math.Max(latest, t.EndUt);
                 if (t.IsGhost) latest = Math.Max(latest, t.GhostedUt);
             }

@@ -506,6 +506,7 @@ namespace Kerbcast
             {
                 if (_cameras[i] is KerbalFaceCamera kfc && !kfc.IsAlive)
                 {
+                    if (KeepPastPart(kfc, partSurvived: false)) continue;
                     Debug.Log($"[Kerbcast] crew modified, vacated cam={kfc.FlightId}");
                     _cameras.RemoveAt(i);
                     kfc.Dispose();

@@ -154,9 +154,12 @@ Check(c != null && c.ContainsKey("waitingForTarget") && !(bool)c["waitingForTarg
     recorded.PanYaw = -12.5;
     recorded.PanPitch = 0;
     recorded.Undrawn = Kerbcast.Api.UndrawnReason.NearTerrain;
+    recorded.Still = true;
+    recorded.CrewLocation = "eva";
     var told = Read(recorded);
     Check(told != null && (bool)told["fromRecord"] && (double)told["restartCounter"] == 3 && (double)told["panYaw"] == -12.5
-        && (double)told["panPitch"] == 0 && told["undrawnReason"] as string == "nearTerrain", "the shown instant's fields read back, a level pitch included");
+        && (double)told["panPitch"] == 0 && told["undrawnReason"] as string == "nearTerrain" && (bool)told["still"] && told["crewLocation"] as string == "eva",
+        "the shown instant's fields read back, a level pitch and the still mark included");
     Check(told != null && told.Count == FrameShown.Keys.Length, "and nothing else");
     foreach (var key in FrameShown.Keys) Check(told != null && told.ContainsKey(key), $"a filled frame writes '{key}'");
     var texts = new HashSet<string>();

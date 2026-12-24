@@ -41,13 +41,28 @@ namespace Kerbcast.Api
          * </summary>
          */
         ShownTime = 13,
+        /**
+         * <summary>
+         * <see cref="ICommand.SetShownTime"/> and <see cref="ICommand.DrawableAt"/> on a kerbal camera, which then shows
+         * a still portrait of its kerbal for an instant the kerbal sat in a seat, and the reasons
+         * <see cref="UndrawnReason.NotSeated"/> and <see cref="UndrawnReason.NoStill"/>, with
+         * <see cref="ICameras.CrewCameras"/> to find kerbal cameras. Without it a kerbal camera answers
+         * <see cref="ShownTimeResult.NotSupported"/>. Added in API 1.6.
+         * </summary>
+         */
+        CrewStill = 14,
     }
 
     public enum CameraKind
     {
         /** <summary>A camera on a craft's part, controlled through <see cref="ICameras"/>.</summary> */
         Part = 0,
-        /** <summary>Reserved: kerbal face cameras are not listed yet.</summary> */
+        /**
+         * <summary>
+         * A camera on one kerbal's face, listed only by <see cref="ICameras.CrewCameras"/> (with
+         * <see cref="ApiFeature.CrewStill"/>) and controlled only through <see cref="ICommand"/>'s shown time.
+         * </summary>
+         */
         Kerbal = 1,
         /** <summary>A command feed, controlled only through <see cref="ICommand"/>.</summary> */
         Command = 2,
@@ -144,7 +159,8 @@ namespace Kerbcast.Api
         /**
          * <summary>
          * A part camera nobody has given a time through <see cref="ICommand.SetShownTime"/> sends black for as long as
-         * this holder has the lock. Kerbal cameras and command feeds are not affected. Added in API 1.6.
+         * this holder has the lock, and so does a kerbal camera where <see cref="ApiFeature.CrewStill"/> is supported.
+         * Command feeds are not affected. Added in API 1.6.
          * </summary>
          */
         WithholdUnordered = 2,
@@ -230,7 +246,12 @@ namespace Kerbcast.Api
         NotLockHolder = 2,
         /** <summary>No camera has that id now.</summary> */
         UnknownCamera = 3,
-        /** <summary>The camera is a command feed or a kerbal camera, which always show the present.</summary> */
+        /**
+         * <summary>
+         * The camera is a command feed, which always shows the present, or a kerbal camera where
+         * <see cref="ApiFeature.CrewStill"/> is not supported.
+         * </summary>
+         */
         NotSupported = 4,
         /** <summary>A number is not finite (NotAfterUt may be positive infinity), or Rate is negative.</summary> */
         BadNumber = 5,
@@ -245,14 +266,26 @@ namespace Kerbcast.Api
         NoLightSpeed = 7,
     }
 
-    /** <summary>Why a part camera has no picture of an instant, for <see cref="ICommand.DrawableAt"/>. Added in API 1.6.</summary> */
+    /**
+     * <summary>
+     * Why a camera has no picture of an instant, for <see cref="ICommand.DrawableAt"/> and in each black frame. A reason
+     * belongs to the frame it came with, and the next frame of the same feed may carry another, or a picture, as the
+     * shown instant moves or the record grows: follow it frame by frame. Added in API 1.6.
+     * </summary>
+     */
     public enum UndrawnReason
     {
         /** <summary>Kerbcast cannot say: no such camera, one that takes no shown time, a time that is not a number, or not running.</summary> */
         Unknown = 0,
         /** <summary>Nothing is in the way: the instant can be drawn.</summary> */
         None = 1,
-        /** <summary>The recorded history does not reach that instant for the camera's craft.</summary> */
+        /**
+         * <summary>
+         * The recorded history does not reach that instant for the camera's craft. For a kerbal camera: it does not
+         * reach the instant, or holds a craft then whose crew it does not have, such as from a save written before
+         * crew was recorded.
+         * </summary>
+         */
         NoRecord = 2,
         /** <summary>The camera was near enough to a body to need its ground drawn, and there is none to draw: its shape or surface texture cannot be had, or, in a frame, it is not built yet.</summary> */
         NearTerrain = 3,
@@ -270,6 +303,24 @@ namespace Kerbcast.Api
          * </summary>
          */
         Withheld = 7,
+        /**
+         * <summary>
+         * A kerbal camera's kerbal sat in no seat of any recorded craft at that instant: out on EVA, not yet boarded,
+         * or already gone. Its frame is black whatever has become of the kerbal since. It changes while the feed is
+         * open: once the shown instant reaches a moment the kerbal sat in a seat, such as a boarding, the still portrait
+         * comes back. Added with <see cref="ApiFeature.CrewStill"/>.
+         * </summary>
+         */
+        NotSeated = 8,
+        /**
+         * <summary>
+         * A kerbal camera's kerbal sat in a seat at that instant, but Kerbcast has no portrait of it to show: one is
+         * taken only while the kerbal sits in the craft the player flies, and portraits are not saved with the game. It
+         * changes while the feed is open: the picture comes once a portrait has been taken. Added with
+         * <see cref="ApiFeature.CrewStill"/>.
+         * </summary>
+         */
+        NoStill = 9,
     }
 
     public enum NetworkResult

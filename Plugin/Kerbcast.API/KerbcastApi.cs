@@ -69,6 +69,7 @@ namespace Kerbcast.Api
                 case ApiFeature.LineOfSight:
                 case ApiFeature.VantageResolution:
                 case ApiFeature.ShownTime:
+                case ApiFeature.CrewStill:
                     return true;
                 default:
                     return false;

@@ -3,12 +3,24 @@ using System.Collections.Generic;
 
 namespace Kerbcast
 {
-    /* A part camera kept after its part went: enough to build it again under the same id in another scene. */
+    /*
+     * A part camera kept after its part went, or a kerbal camera kept after
+     * its kerbal left the scene: enough to build it again under the same id
+     * in another scene. A part camera has Mount, a kerbal camera Kerbal.
+     */
     internal sealed class KeptCameraRecord
     {
         public uint FlightId;
         public KeptMountData Mount;
-        /* The last instant the part existed, or was still followed. */
+        /* The roster name a kerbal camera follows; null for a part camera. */
+        public string Kerbal;
+        /* The kerbal's persistentID as last seen, for the camera's listing once the roster no longer has it. */
+        public uint KerbalPersistentId;
+        /* A kerbal camera's label, the craft it was last listed on and where its kerbal last was ("seat" or "eva"). */
+        public string CameraName;
+        public string VesselName;
+        public string CrewLocation;
+        /* The last instant the part existed, or was still followed; for a kerbal camera, the last its kerbal was found in the scene. */
         public double PartEndUt;
         /* Kept because the player left its wreck, with the part still standing. */
         public bool PartSurvived;
@@ -17,6 +29,8 @@ namespace Kerbcast
         public float PanYaw;
         public float PanPitch;
         public float Fov;
+
+        public bool IsCrew => !string.IsNullOrEmpty(Kerbal);
     }
 
     /*
@@ -51,7 +65,7 @@ namespace Kerbcast
         /* False, with nothing stored, while a scene is unloading or for a camera that could not be captured. */
         public static bool Put(KeptCameraRecord record)
         {
-            if (Closed || record?.Mount == null || double.IsNaN(record.PartEndUt)) return false;
+            if (Closed || !Usable(record)) return false;
             s_records[record.FlightId] = record;
             return true;
         }
@@ -67,6 +81,9 @@ namespace Kerbcast
 
         public static bool Remove(uint flightId) => s_records.Remove(flightId);
 
+        private static bool Usable(KeptCameraRecord r) =>
+            r != null && (r.Mount != null || !string.IsNullOrEmpty(r.Kerbal)) && !double.IsNaN(r.PartEndUt);
+
         /* A scene load was requested. */
         public static void SceneEnding() => Closed = true;
 
@@ -81,7 +98,7 @@ namespace Kerbcast
 
         /*
          * The kept cameras of a save just loaded for `game`, in place of any
-         * held now: the latest-ended KeptCameras.MaxKept of them. Taken in
+         * held now: the latest-ended KeptCameras.MaxKept of each kind. Taken in
          * while a scene is unloading too, which is when a save loads.
          */
         public static void Restore(string game, IEnumerable<KeptCameraRecord> records)
@@ -91,10 +108,16 @@ namespace Kerbcast
             s_game = game;
             var all = new List<KeptCameraRecord>();
             foreach (var r in records)
-                if (r?.Mount != null && !double.IsNaN(r.PartEndUt)) all.Add(r);
+                if (Usable(r)) all.Add(r);
             all.Sort((a, b) => a.PartEndUt != b.PartEndUt ? b.PartEndUt.CompareTo(a.PartEndUt) : a.FlightId.CompareTo(b.FlightId));
+            int parts = 0, crew = 0;
             foreach (var r in all)
-                if (s_records.Count < KeptCameras.MaxKept && !s_records.ContainsKey(r.FlightId)) s_records[r.FlightId] = r;
+            {
+                if (s_records.ContainsKey(r.FlightId) || (r.IsCrew ? crew : parts) >= KeptCameras.MaxKept) continue;
+                s_records[r.FlightId] = r;
+                if (r.IsCrew) crew++;
+                else parts++;
+            }
         }
 
         /* Time is `ut` again: a part that ended after it has not ended. None go for a time that is not known (NaN). */

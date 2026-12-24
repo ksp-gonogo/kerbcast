@@ -78,8 +78,8 @@ namespace Kerbcast.Api.Testing
 
         /**
          * <summary>
-         * Answers DrawableAt for a part camera and an instant that is a number; None when unset. As in Kerbcast, an instant
-         * after the camera's <see cref="CameraView.PartEndUt"/> reads PartAbsent first, and with no light speed set any
+         * Answers DrawableAt for a part or kerbal camera and an instant that is a number; None when unset. As in Kerbcast, an
+         * instant after a part camera's <see cref="CameraView.PartEndUt"/> reads PartAbsent first, and with no light speed set any
          * other reads NoLightSpeed: this double keeps no game time, so it takes every instant as an earlier one.
          * </summary>
          */
@@ -609,7 +609,13 @@ namespace Kerbcast.Api.Testing
             return vantage == null ? new VantageResolution() : Copy(resolution);
         }
 
-        /** <summary>As Kerbcast's: the lock's holder only, on a camera Cameras lists now, and a clock only with a light speed set. An accepted call is in ShownTimes.</summary> */
+        /**
+         * <summary>
+         * As Kerbcast's: the lock's holder only, on a part camera Cameras lists now, or a kerbal camera that
+         * <see cref="ICameras.CrewCameras"/> lists now, and a clock only with a light speed set. An accepted call is
+         * in ShownTimes.
+         * </summary>
+         */
         public ShownTimeResult SetShownTime(uint flightId, ShownTime shown, string owner)
         {
             kc.Enter("SetShownTime", ApiFeature.ShownTime);
@@ -638,7 +644,8 @@ namespace Kerbcast.Api.Testing
             kc.Enter("DrawableAt", ApiFeature.ShownTime);
             kc.Record($"DrawableAt {flightId} {ut}");
             if (double.IsNaN(ut) || !TakesShownTime(flightId, out _)) return UndrawnReason.Unknown;
-            if (ut > kc.Cameras.Peek(flightId).PartEndUt) return UndrawnReason.PartAbsent;
+            var view = kc.Cameras.Peek(flightId);
+            if (view.Kind == CameraKind.Part && ut > view.PartEndUt) return UndrawnReason.PartAbsent;
             if (LightSpeed == null) return UndrawnReason.NoLightSpeed;
             return DrawableJudge?.Invoke(flightId, ut) ?? UndrawnReason.None;
         }
@@ -664,6 +671,11 @@ namespace Kerbcast.Api.Testing
             {
                 var view = kc.Cameras.Peek(flightId);
                 if (view == null) refusal = ShownTimeResult.UnknownCamera;
+                else if (view.Kind == CameraKind.Kerbal)
+                {
+                    if (!kc.Supports(ApiFeature.CrewStill)) refusal = ShownTimeResult.NotSupported;
+                    else if (!kc.Cameras.IsCrewListed(view)) refusal = ShownTimeResult.UnknownCamera;
+                }
                 else if (view.Kind != CameraKind.Part) refusal = ShownTimeResult.NotSupported;
             }
             return refusal == ShownTimeResult.Ok;

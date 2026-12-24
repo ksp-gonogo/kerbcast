@@ -46,6 +46,7 @@ Check(KerbcastApi.Supports(ApiFeature.NetworkCameras), "shipped: network cameras
 Check(KerbcastApi.Supports(ApiFeature.GroundStations) && (int)ApiFeature.GroundStations == 10, "shipped: the ground station list, from API 1.5");
 Check(KerbcastApi.Supports(ApiFeature.LineOfSight) && (int)ApiFeature.LineOfSight == 11, "shipped: line of sight, from API 1.5");
 Check(KerbcastApi.Supports(ApiFeature.ShownTime) && (int)ApiFeature.ShownTime == 13, "shipped: shown time, from API 1.6");
+Check(KerbcastApi.Supports(ApiFeature.CrewStill) && (int)ApiFeature.CrewStill == 14, "shipped: crew stills, from API 1.6");
 Check(KerbcastApi.Supports(ApiFeature.VantageResolution) && (int)ApiFeature.VantageResolution == 12, "shipped: vantage resolution, from API 1.5");
 Check(!KerbcastApi.Supports((ApiFeature)999), "an unknown feature is unsupported");
 {
@@ -81,7 +82,42 @@ Check(default(ShownTimeResult) == ShownTimeResult.Unknown && (int)ShownTimeResul
     && (int)ShownTimeResult.NotRunning == 6 && (int)ShownTimeResult.NoLightSpeed == 7, "shown time results are pinned, an unset one Unknown");
 Check(default(UndrawnReason) == UndrawnReason.Unknown && (int)UndrawnReason.None == 1 && (int)UndrawnReason.NoRecord == 2
     && (int)UndrawnReason.NearTerrain == 3 && (int)UndrawnReason.InAtmosphere == 4 && (int)UndrawnReason.PartAbsent == 5
-    && (int)UndrawnReason.NoLightSpeed == 6 && (int)UndrawnReason.Withheld == 7, "undrawn reasons are pinned, an unset one Unknown, never drawable");
+    && (int)UndrawnReason.NoLightSpeed == 6 && (int)UndrawnReason.Withheld == 7 && (int)UndrawnReason.NotSeated == 8
+    && (int)UndrawnReason.NoStill == 9, "undrawn reasons are pinned, an unset one Unknown, never drawable");
+// A kerbal camera takes a shown time where crew stills are supported.
+{
+    var kc = new RecordingKerbcast();
+    ICommand cmd = kc.Command;
+    kc.Cameras.Add(new CameraView { FlightId = 8, Kind = CameraKind.Kerbal });
+    cmd.TakeLock("modA", LockOptions.WithholdUnordered);
+    cmd.SetLightSpeed("modA", 3e8);
+    var clock = new ShownTime { AtUt = 1000, ShownUt = 900 };
+    Check(cmd.SetShownTime(8, clock, "modA") == ShownTimeResult.Ok && kc.Command.ShownTimes[8].ShownUt == 900, "a kerbal camera takes a clock");
+    kc.Command.DrawableJudge = (id, ut) => ut < 500 ? UndrawnReason.NotSeated : UndrawnReason.NoStill;
+    Check(cmd.DrawableAt(8, 400) == UndrawnReason.NotSeated && cmd.DrawableAt(8, 2000) == UndrawnReason.NoStill,
+        "a test decides a kerbal camera's reasons too, with no part end to read");
+    var vessel = Guid.NewGuid();
+    kc.Cameras.Add(new CameraView { FlightId = 9, Kind = CameraKind.Kerbal, Name = "Val", VesselPersistentId = 44, VesselId = vessel, HasViewers = true });
+    kc.Cameras.Add(new CameraView { FlightId = 10, Kind = CameraKind.Kerbal, Name = "Bob", PartEndUt = 700 });
+    kc.Cameras.Add(new CameraView { FlightId = 11, Kind = CameraKind.Part, VesselPersistentId = 44, VesselId = vessel });
+    var crew = kc.Cameras.CrewCameras();
+    Check(crew.Count == 2 && crew.All(v => v.Kind == CameraKind.Kerbal) && crew.Any(v => v.FlightId == 9 && v.VesselPersistentId == 44 && v.HasViewers),
+        "CrewCameras lists the live kerbal cameras, with their craft, and no part camera");
+    Check(kc.Cameras.CamerasFor(44u).Select(v => v.FlightId).SequenceEqual(new[] { 11u }) && kc.Cameras.CamerasFor(vessel).Count == 1
+        && kc.Cameras.KeptCameras().Count == 0 && kc.Cameras.View(9) == null && kc.Cameras.View(11) != null,
+        "CamerasFor, KeptCameras and View still serve part cameras only");
+    Check(cmd.SetShownTime(10, clock, "modA") == ShownTimeResult.UnknownCamera, "a kept kerbal camera it does not list takes no orders");
+    cmd.KeepHistory(600, "modA");
+    Check(kc.Cameras.CrewCameras().Any(v => v.FlightId == 10 && v.PartEndUt == 700) && cmd.SetShownTime(10, clock, "modA") == ShownTimeResult.Ok,
+        "with history kept it lists the kept one, its end set, and takes its orders");
+    kc.SetSupported(f => f != ApiFeature.CrewStill);
+    Check(cmd.SetShownTime(8, null, "modA") == ShownTimeResult.NotSupported, "without crew stills a kerbal camera takes none");
+    bool threw = false;
+    try { kc.Cameras.CrewCameras(); }
+    catch (NotSupportedException) { threw = true; }
+    Check(threw, "and CrewCameras is not there yet");
+    kc.Dispose();
+}
 Check((int)LockOptions.WithholdUnordered == 2 && (int)LockOptions.WorldModelRequired == 1, "lock options are separate flags");
 Check(default(NetworkResult) == NetworkResult.Unknown && (int)NetworkResult.Ok == 1 && (int)NetworkResult.NotLockHolder == 2
     && (int)NetworkResult.NotCommandFeed == 3 && (int)NetworkResult.NoVantages == 4 && (int)NetworkResult.NotRunning == 5
@@ -629,8 +665,7 @@ Check(strangerLost.VesselId == stranger && ledger.TryGet(9, out lg) && lg == str
     clock.ShownUt = 1;
     Check(kc.Command.ShownTimes[7].ShownUt == 900, "as a copy the caller cannot change afterwards");
     Check(cmd.SetShownTime(9, clock, "modA") == ShownTimeResult.UnknownCamera, "an id with no camera now is UnknownCamera");
-    Check(cmd.SetShownTime(8, clock, "modA") == ShownTimeResult.NotSupported && cmd.SetShownTime(500, null, "modA") == ShownTimeResult.NotSupported,
-        "kerbal cameras and command feeds take none, not even null");
+    Check(cmd.SetShownTime(500, null, "modA") == ShownTimeResult.NotSupported, "command feeds take none, not even null");
     foreach (var bad in new[]
     {
         new ShownTime { AtUt = double.NaN }, new ShownTime { ShownUt = double.PositiveInfinity }, new ShownTime { Rate = -1 },

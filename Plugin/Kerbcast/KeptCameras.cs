@@ -102,6 +102,8 @@ namespace Kerbcast
          * kept: nothing is kept, the scene is unloading, or every kept camera
          * is being watched. `evicted` is a camera to dispose to make room:
          * never a watched one, first those with no instant set, oldest first.
+         * Kerbal cameras and part cameras each have MaxKept places, and one
+         * only ever makes room among its own kind.
          */
         public bool TryKeep(KeptCameraRecord record, out uint? evicted)
         {
@@ -109,9 +111,10 @@ namespace Kerbcast
             if (record == null) return false;
             _dying.Remove(record.FlightId);
             if (!InForce || KeptCameraStore.Closed) return false;
-            if (!_kept.ContainsKey(record.FlightId) && _kept.Count >= MaxKept)
+            bool crew = record.IsCrew;
+            if (!_kept.ContainsKey(record.FlightId) && CountOf(crew) >= MaxKept)
             {
-                evicted = Spare();
+                evicted = Spare(crew);
                 if (!evicted.HasValue) return false;
             }
             if (!KeptCameraStore.Put(record))
@@ -165,13 +168,21 @@ namespace Kerbcast
         /* Takes back a camera built again from the store at the start of a scene. */
         public void Adopt(KeptCameraRecord record) => _kept[record.FlightId] = record;
 
-        private uint? Spare()
+        private int CountOf(bool crew)
+        {
+            int n = 0;
+            foreach (var r in _kept.Values)
+                if (r.IsCrew == crew) n++;
+            return n;
+        }
+
+        private uint? Spare(bool crew)
         {
             KeptCameraRecord best = null;
             bool bestTimed = false;
             foreach (var r in _kept.Values)
             {
-                if (_watched(r.FlightId)) continue;
+                if (r.IsCrew != crew || _watched(r.FlightId)) continue;
                 bool timed = _timed(r.FlightId);
                 if (best != null && (timed != bestTimed ? timed
                     : r.PartEndUt != best.PartEndUt ? r.PartEndUt > best.PartEndUt : r.FlightId > best.FlightId)) continue;

@@ -1325,8 +1325,10 @@ export interface FrameStampPayload {
 	fromRecord?: boolean;
 	/**
 	 * Why the frame is black: `noRecord`, `nearTerrain`, `inAtmosphere`,
-	 * `partAbsent`, `noLightSpeed`, `withheld` or `unknown`. Take a value
-	 * not listed here as `unknown`. Absent when the frame has a picture.
+	 * `partAbsent`, `noLightSpeed`, `withheld`, `notSeated`, `noStill` or
+	 * `unknown`. Take a value not listed here as `unknown`. Absent when the
+	 * frame has a picture. It belongs to this frame alone: the next can carry
+	 * another, or a picture.
 	 */
 	undrawnReason?: string;
 	/**
@@ -1343,6 +1345,18 @@ export interface FrameStampPayload {
 	 */
 	panYaw?: number;
 	panPitch?: number;
+	/**
+	 * The picture is a still portrait standing in for a kerbal camera's
+	 * view of `capture_ut`, not a moving picture of it. Absent otherwise.
+	 */
+	still?: boolean;
+	/**
+	 * Where a kerbal camera's kerbal is as this frame shows it: `seat` or
+	 * `eva`, as the camera list's `crewLocation`, at `capture_ut`. Take a
+	 * value not listed here as unknown. Absent when not known, and for other
+	 * cameras.
+	 */
+	crewLocation?: string;
 }
 
 export interface HelloPayload {

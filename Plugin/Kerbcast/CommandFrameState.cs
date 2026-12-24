@@ -145,7 +145,7 @@ namespace Kerbcast
         }
     }
 
-    /* Which instant a part camera's frame shows and how the camera was aimed in it. */
+    /* Which instant a part or kerbal camera's frame shows and how the camera was aimed in it. */
     internal struct FrameShown
     {
         /* Drawn from the history rather than from the scene as it stood. */
@@ -156,11 +156,15 @@ namespace Kerbcast
         public uint Restarts;
         /* The pan the frame was drawn with, degrees; NaN for a camera that does not pan and for a black frame. */
         public double PanYaw, PanPitch;
+        /* A still portrait standing in for a kerbal camera's picture of the instant, not a moving picture of it. */
+        public bool Still;
+        /* Where a kerbal camera's kerbal is as the frame shows it ("seat", "eva"); null when unknown and for other cameras. */
+        public string CrewLocation;
 
         public static FrameShown Plain => new FrameShown { Undrawn = Api.UndrawnReason.None, PanYaw = double.NaN, PanPitch = double.NaN };
 
         /* Every key Append can write, for the sidecar's and the SDK's tests to agree on. */
-        public static readonly string[] Keys = { "fromRecord", "undrawnReason", "restartCounter", "panYaw", "panPitch" };
+        public static readonly string[] Keys = { "fromRecord", "undrawnReason", "restartCounter", "panYaw", "panPitch", "still", "crewLocation" };
 
         /* The fields that say something, as `"key":value` parts joined by commas; what is left out reads as its default. */
         internal void Append(StringBuilder sb, ref bool first)
@@ -170,6 +174,8 @@ namespace Kerbcast
             if (Restarts != 0) Part(sb, "restartCounter", ref first).Append(Restarts.ToString(CultureInfo.InvariantCulture));
             if (!double.IsNaN(PanYaw)) Part(sb, "panYaw", ref first).Append(AnchorJson.Num(PanYaw));
             if (!double.IsNaN(PanPitch)) Part(sb, "panPitch", ref first).Append(AnchorJson.Num(PanPitch));
+            if (Still) Part(sb, "still", ref first).Append("true");
+            if (CrewLocation != null) Part(sb, "crewLocation", ref first).Append('"').Append(CrewLocation).Append('"');
         }
 
         private static StringBuilder Part(StringBuilder sb, string key, ref bool first)
@@ -190,6 +196,8 @@ namespace Kerbcast
                 case Api.UndrawnReason.PartAbsent: return "partAbsent";
                 case Api.UndrawnReason.NoLightSpeed: return "noLightSpeed";
                 case Api.UndrawnReason.Withheld: return "withheld";
+                case Api.UndrawnReason.NotSeated: return "notSeated";
+                case Api.UndrawnReason.NoStill: return "noStill";
                 default: return "unknown";
             }
         }

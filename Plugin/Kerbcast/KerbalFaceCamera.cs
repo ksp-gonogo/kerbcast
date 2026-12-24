@@ -11,15 +11,17 @@
 using System;
 using System.IO;
 using System.Reflection;
+using Kerbcast.Api;
 using UnityEngine;
 
 namespace Kerbcast
 {
-    internal sealed class KerbalFaceCamera : ICamera
+    internal sealed partial class KerbalFaceCamera : ICamera
     {
         public uint FlightId { get; }
 
-        private readonly ProtoCrewMember _pcm;
+        /* The kerbal's roster entry as last found in a seat or on EVA; null for a kept camera whose kerbal the game no longer lists. */
+        private ProtoCrewMember _pcm;
         /* The light-time picture around KSP's EVA portrait stack, which has no
            layer hooks of its own; the seated portrait sees only the IVA. */
         private readonly PicturePass _picture;
@@ -126,10 +128,43 @@ namespace Kerbcast
             // EVA cam that is never subscribed reports "seat" in /cameras until the
             // first subscribe re-resolves it.
             if (vessel != null && vessel.isEVA) _crewLocation = "eva";
-            _picture = new PicturePass(() => _evaNow != null ? _evaNow.vessel : null, EvaEye,
-                () => _evaNow != null ? _evaNow.kerbalCam00 : null, () => _capture?.CaptureRt, EvaFarM, EvaFarM,
-                () => _evaNow != null ? _evaNow.kerbalCamAtmos : null);
+            _picture = NewPicture();
             WriteInfoManifest();
+        }
+
+        /* A kerbal camera kept from an earlier scene (KeptCameraRecord.Kerbal), under its own id, with its kerbal found again by name. */
+        public KerbalFaceCamera(KeptCameraRecord kept, string ringDir, int ringSlots, int width, int height)
+        {
+            _kerbalName = kept.Kerbal;
+            FlightId = kept.FlightId;
+            _pcm = FindOnRoster(_kerbalName);
+            _cachedCameraName = kept.CameraName ?? _kerbalName;
+            _cachedVesselName = kept.VesselName ?? "<unknown>";
+            _ringPath = Path.Combine(ringDir, $"{FlightId}.ring");
+            _infoPath = Path.Combine(ringDir, $"{FlightId}.info.json");
+            _controlPath = Path.Combine(ringDir, $"{FlightId}.control.bin");
+            _maxSide = QualityClamp.AlignDown(Math.Min(512, Math.Min(width, height)));
+            _renderSide = _maxSide;
+            _ring = MmapFrameRing.Create(_ringPath, ringSlots, _maxSide, _maxSide);
+            _crewLocation = kept.CrewLocation ?? "seat";
+            _kerbalPid = kept.KerbalPersistentId;
+            _picture = NewPicture();
+            Keep(kept.PartEndUt);
+            WriteInfoManifest();
+        }
+
+        private PicturePass NewPicture() => new PicturePass(() => _evaNow != null ? _evaNow.vessel : null, EvaEye,
+            () => _evaNow != null ? _evaNow.kerbalCam00 : null, () => _capture?.CaptureRt, EvaFarM, EvaFarM,
+            () => _evaNow != null ? _evaNow.kerbalCamAtmos : null);
+
+        private static ProtoCrewMember FindOnRoster(string name)
+        {
+            try
+            {
+                var roster = HighLogic.CurrentGame?.CrewRoster;
+                return roster != null && roster.Exists(name) ? roster[name] : null;
+            }
+            catch (Exception) { return null; }
         }
 
         private Vector3 EvaEye()
@@ -148,7 +183,10 @@ namespace Kerbcast
         // (persistentID is reassigned on EVA and can't be used).
         // ResolveLocation also refreshes _occupiedPart to the current part so
         // Vessel/OwnsPart stay correct here even between Refresh ticks.
-        public bool IsAlive => ResolveLocation(out _, out _) != CrewLocation.None;
+        public bool IsAlive => _kept || ResolveLocation(out _, out _) != CrewLocation.None;
+
+        /* Whether the kerbal is in a seat or on EVA in the loaded scene now, kept or not. */
+        internal bool FoundLive => ResolveLocation(out _, out _) != CrewLocation.None;
 
         // Peer-driven capture gate, backed by the control block's subscription
         // flag. Idle (unsubscribed) kerbal cameras do no render/readback work.
@@ -159,7 +197,10 @@ namespace Kerbcast
            switching to it doesn't cold-start. */
         private CapturePacing _pacing;
         public float EffectiveCaptureFps(float primaryFps, float backgroundCeilingFps)
-            => _pacing.Effective(primaryFps, backgroundCeilingFps);
+        {
+            float eff = _pacing.Effective(primaryFps, backgroundCeilingFps);
+            return _standIn && eff > StandInFps ? StandInFps : eff;
+        }
         public bool CaptureDue(float now, float effectiveFps)
             => _pacing.Due(now, effectiveFps);
         public float CaptureOverdue(float now, float effectiveFps)
@@ -243,7 +284,7 @@ namespace Kerbcast
                 // rather than latching a half-initialized capture tail.
                 var capture = new CaptureCore(_ring, _phaseTimings, LogRateLimited, () => _consecutiveErrors = 0,
                     () => LiveLightTime.For(_occupiedPart != null ? _occupiedPart.transform.position : Vector3.zero, Vessel),
-                    Counters);
+                    Counters, PresentRefused);
                 capture.BuildTargets(_renderSide, _renderSide);
                 _capture = capture;
             }
@@ -303,7 +344,7 @@ namespace Kerbcast
                 && !_occupiedPart.vessel.isEVA && PartHoldsSelf(_occupiedPart))
             {
                 part = _occupiedPart;
-                return CrewLocation.Seat;
+                return Found(CrewLocation.Seat);
             }
 
             // EVA: KerbalEVA's own crew[0] is this kerbal.
@@ -319,7 +360,8 @@ namespace Kerbcast
                     eva = ev;
                     part = ev.part;
                     _occupiedPart = part;
-                    return CrewLocation.Eva;
+                    _pcm = crew[0];
+                    return Found(CrewLocation.Eva);
                 }
             }
 
@@ -335,7 +377,7 @@ namespace Kerbcast
                     {
                         part = parts[p];
                         _occupiedPart = part;
-                        return CrewLocation.Seat;
+                        return Found(CrewLocation.Seat);
                     }
                 }
             }
@@ -348,18 +390,29 @@ namespace Kerbcast
             if (p == null) return false;
             var crew = p.protoModuleCrew;
             for (int c = 0; c < crew.Count; c++)
-                if (crew[c] != null && crew[c].name == _kerbalName) return true;
+                if (crew[c] != null && crew[c].name == _kerbalName)
+                {
+                    _pcm = crew[c];
+                    return true;
+                }
             return false;
+        }
+
+        private CrewLocation Found(CrewLocation location)
+        {
+            if (Planetarium.fetch != null) _lastLiveUt = Planetarium.GetUniversalTime();
+            return location;
         }
 
         // Re-write the info.json with the current crew_location on a transition,
         // so the sidecar (which re-reads the manifest per rescan) reflects the
         // seat<->EVA switch on the SAME ring. No-op when unchanged or transient.
-        private void UpdateCrewLocationManifest(CrewLocation loc)
+        private void UpdateCrewLocationManifest(CrewLocation loc) =>
+            ShowCrewLocation(loc == CrewLocation.Eva ? "eva" : loc == CrewLocation.Seat ? "seat" : null);
+
+        /* The manifest's crew_location as the picture shows it: the present one, or the record's at the instant shown. Null keeps it. */
+        private void ShowCrewLocation(string s)
         {
-            string s = loc == CrewLocation.Eva ? "eva"
-                     : loc == CrewLocation.Seat ? "seat"
-                     : null;
             if (s == null || s == _crewLocation) return;
             _crewLocation = s;
             WriteInfoManifest();
@@ -372,7 +425,7 @@ namespace Kerbcast
         // (portrait not visible) — no frame this tick, but NOT death.
         private bool RenderSeat(RenderTexture target)
         {
-            var k = _pcm.KerbalRef;
+            var k = _pcm?.KerbalRef;
             if (k == null) return false;
             bool usedSeatCam = _pcm.seat != null && _pcm.seat.portraitCamera != null;
             var cam = usedSeatCam ? _pcm.seat.portraitCamera : k.kerbalCam;
@@ -458,6 +511,11 @@ namespace Kerbcast
             _capture?.Drain();
 
             PollSubscription();
+            /* Where is the kerbal this tick? Never caches the resolved refs. While the history runs a portrait is taken whether or not anyone watches. */
+            var eva = (KerbalEVA)null;
+            bool look = !_kept && (_subscribed || LightHistoryHost.History.Active);
+            var loc = look ? ResolveLocation(out _, out eva) : CrewLocation.None;
+            TendStill(loc);
             if (!_subscribed) return;
 
             /* Wrap the whole capture attempt so a throw anywhere in here
@@ -474,9 +532,28 @@ namespace Kerbcast
                    tick (they drain via the Drain above). */
                 if (!capture.HasFreeSlot) return;
 
-                // Where is the kerbal this tick? Never caches the resolved refs.
-                var loc = ResolveLocation(out _, out var eva);
+                var shown = NextShown();
+                if (shown.Step == ShownStep.Hold) return;
+                if (shown.Step == ShownStep.Withhold)
+                {
+                    PublishUndrawn(shown, UndrawnReason.Withheld);
+                    return;
+                }
+                if (shown.Step == ShownStep.Draw)
+                {
+                    PublishInstant(shown, past: true);
+                    return;
+                }
+                if (_kept)
+                {
+                    /* Nobody gave it an instant and there is no kerbal to show live: the record says what the present holds. A frame that stands for no given instant holds nothing back. */
+                    shown.Step = ShownStep.Withhold;
+                    PublishInstant(shown, past: false);
+                    return;
+                }
+                _standIn = false;
                 UpdateCrewLocationManifest(loc);
+
                 // None = mid-transition (seat vacated, EVA part not spawned yet, or
                 // vice-versa): no frame this tick, but the feed stays alive.
                 if (loc == CrewLocation.None) return;
@@ -487,7 +564,8 @@ namespace Kerbcast
                 if (_evaNow != null && _picture.Prepare() == RigFrame.Blank)
                 {
                     ClearBlack(capture.CaptureRt);
-                    capture.Publish(KerbcastCore.FrameClockMs, (c, r) => Graphics.Blit(c, r));
+                    capture.Publish(KerbcastCore.FrameClockMs, (c, r) => Graphics.Blit(c, r), PresentMeta(shown));
+                    NoteSent(shown);
                     return;
                 }
 
@@ -518,7 +596,8 @@ namespace Kerbcast
 
                 // Plain blit (no Hullcam filter); CaptureCore applies the flip and
                 // issues the readback.
-                capture.Publish(KerbcastCore.FrameClockMs, (c, r) => Graphics.Blit(c, r));
+                capture.Publish(KerbcastCore.FrameClockMs, (c, r) => Graphics.Blit(c, r), PresentMeta(shown));
+                NoteSent(shown);
             }
             catch (Exception ex)
             {
@@ -562,7 +641,7 @@ namespace Kerbcast
                     + "  \"pan_yaw_max\": 0,\n"
                     + "  \"pan_pitch_min\": 0,\n"
                     + "  \"pan_pitch_max\": 0,\n"
-                    + $"  \"kerbal_persistent_id\": {_pcm.persistentID.ToString(inv)},\n"
+                    + $"  \"kerbal_persistent_id\": {KerbalPersistentId.ToString(inv)},\n"
                     + $"  \"crew_location\": \"{_crewLocation}\"\n"
                     + "}\n";
                 // Atomic write: drop into .tmp + rename so the sidecar never reads a

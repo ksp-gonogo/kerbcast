@@ -83,8 +83,32 @@ namespace Kerbcast.Api
 
         /**
          * <summary>
+         * The kerbal cameras, live and kept, with <see cref="CameraView.Kind"/> <see cref="CameraKind.Kerbal"/>. Each
+         * follows one kerbal wherever it goes. Set are <see cref="CameraView.FlightId"/> (the id
+         * <see cref="ICommand.SetShownTime"/> and <see cref="ICommand.DrawableAt"/> take), <see cref="CameraView.Name"/>,
+         * <see cref="CameraView.HasViewers"/>, and <see cref="CameraView.VesselPersistentId"/> and
+         * <see cref="CameraView.VesselId"/>: the craft the kerbal is in as the camera shows it, 0 and Guid.Empty for
+         * none. While the camera is given an instant earlier than the present, that is the craft the record has the
+         * kerbal in at that instant, seated or on foot (on EVA, the EVA kerbal's own craft; in an external seat, the
+         * craft of the seat), so it changes as the instant passes a boarding, a transfer or a departure; none when the
+         * record does not reach that instant. Otherwise it is the craft the kerbal is in now, and none while the camera
+         * is withheld (<see cref="LockOptions.WithholdUnordered"/>), since it then stands for no instant. VesselId is
+         * Guid.Empty for a craft Kerbcast never saw. Nothing about parts, lens or aim is set.
+         *
+         * A kerbal camera is kept, with <see cref="ICommand.KeepHistory"/>, when its kerbal leaves the scene, goes on
+         * EVA out of it or dies, and then has <see cref="CameraView.PartEndUt"/> set to the last instant its kerbal
+         * was found in the scene; it is NaN for a live one. Kerbal cameras have 16 kept places of their own, apart
+         * from <see cref="KeptCameras"/>' 16, dropped among themselves the same way, and are saved and brought back
+         * with the history. A kept camera whose kerbal is in the scene again goes back to live. Added in API 1.6,
+         * behind <see cref="ApiFeature.CrewStill"/>.
+         * </summary>
+         */
+        IReadOnlyList<CameraView> CrewCameras();
+
+        /**
+         * <summary>
          * A part camera or command feed by flightId (see <see cref="CameraView.Kind"/>), null when there
-         * is none. Kerbal face cameras are not covered.
+         * is none. Kerbal cameras are not covered: see <see cref="CrewCameras"/>.
          * </summary>
          */
         CameraView View(uint flightId);
@@ -308,6 +332,19 @@ namespace Kerbcast.Api
          * taken or released, or the scene changes, and outlive the camera: one rebuilt under the same id carries on where
          * it was. Check
          * <see cref="KerbcastApi.Supports"/> with <see cref="ApiFeature.ShownTime"/> first.
+         *
+         * A kerbal camera (<see cref="ICameras.CrewCameras"/>, the same flight id the feeds list it under) takes a clock
+         * too where <see cref="ApiFeature.CrewStill"/> is supported. For an instant its kerbal sat in a seat of any recorded craft
+         * it shows a still portrait of the kerbal alone against a plain dark background, whatever became of the kerbal
+         * after; its frames are marked as a still rather than a moving picture and are sent a few times a second. Each
+         * frame of a kerbal camera also carries where its kerbal is at the instant it shows (seat or EVA), from the
+         * record for an earlier instant. For an
+         * instant the kerbal sat in no seat, EVA included, it is black with <see cref="UndrawnReason.NotSeated"/>. A
+         * portrait is taken while the kerbal sits in the craft the player flies, once per look (suit, helmet), and the
+         * one shown for an instant is the latest taken at or before it, else the earliest. With
+         * <see cref="KeepHistory"/> a kerbal camera stays listed and served after its kerbal leaves the scene, goes out
+         * or dies, for KeepHistory's seconds and through scene changes; given no instant it then shows what the record
+         * says of the present. A clock that reaches the present shows the live portrait again.
          * </summary>
          */
         ShownTimeResult SetShownTime(uint flightId, ShownTime shown, string owner);
@@ -321,6 +358,11 @@ namespace Kerbcast.Api
          * which only starts once a viewer
          * watches the camera with a clock set: its first frames can be black with
          * <see cref="UndrawnReason.NearTerrain"/> for some seconds. Check <see cref="KerbcastApi.Supports"/> with <see cref="ApiFeature.ShownTime"/> first.
+         * For a kerbal camera, where <see cref="ApiFeature.CrewStill"/> is supported: None when its kerbal sat in a seat
+         * then and a portrait can be shown, otherwise <see cref="UndrawnReason.NotSeated"/>,
+         * <see cref="UndrawnReason.NoStill"/>, <see cref="UndrawnReason.NoRecord"/> or
+         * <see cref="UndrawnReason.NoLightSpeed"/>. The answer holds for now only: NoStill turns to None once a portrait
+         * is taken, and a later instant can give another reason.
          * </summary>
          */
         UndrawnReason DrawableAt(uint flightId, double ut);
