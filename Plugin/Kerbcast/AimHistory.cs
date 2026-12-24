@@ -117,14 +117,13 @@ namespace Kerbcast
             foreach (var id in _scratch) _cameras.Remove(id);
         }
 
-        /* Nothing after `ut` happened; a camera still there starts a new stretch with its next aim. */
+        /* Nothing after `ut` happened. Each camera's aim at `ut` holds until its next camera records, as after End. */
         public void Rewind(double ut)
         {
             _scratch.Clear();
             foreach (var kv in _cameras)
             {
                 kv.Value.Line.Rewind(ut);
-                kv.Value.Line.Close();
                 kv.Value.Writer = null;
                 if (kv.Value.Line.Count == 0) _scratch.Add(kv.Key);
             }

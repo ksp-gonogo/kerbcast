@@ -2042,6 +2042,24 @@ PartRecord[] Parts(uint first, int count)
     Check(again.Aims.TryAimAt(78, 30, out var back) && back.Yaw == 0 && back.Fov == 60, "and the camera built after the load starts the new aim");
 }
 
+/* ---- A camera away over a quickload the ring still holds ---- */
+{
+    var r = new DVec3(700000, 0, 0); var v = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    var cam = new object();
+    h.Sample(1, State(0, Kerbin, r, v), true, true);
+    h.SetComposition(1, 0, Parts(1, 1), 0, 0, 0);
+    for (int i = 0; i <= 100; i++) h.Aims.Observe(79, cam, i * 0.1, 60, 0, 60);
+    h.Aims.End(79, cam);
+    h.Sample(1, State(40, Kerbin, r, v), true, true);
+    h.Rewind(20);
+    Check(h.Aims.TryAimAt(79, 15, out var held) && held.Yaw == 60 && held.Fov == 60 && h.Aims.TryAimAt(79, 20, out held) && held.Yaw == 60,
+        "the aim held while its camera was away lasts through going back to a save the ring still holds");
+    h.Aims.Observe(79, new object(), 20.02, 0, 0, 70);
+    Check(h.Aims.TryAimAt(79, 19, out held) && held.Yaw == 60 && h.Aims.TryAimAt(79, 21, out var back) && back.Yaw == 0 && back.Fov == 70,
+        "and the camera built after it takes over at its first aim");
+}
+
 /* ---- A parachute's look, and the way its canopy faces ---- */
 {
     Check(ChuteLook.Of(ChuteLook.StateStowed, 0) == ChuteLook.Stowed && ChuteLook.Of(ChuteLook.StateArmed, 0) == ChuteLook.Stowed

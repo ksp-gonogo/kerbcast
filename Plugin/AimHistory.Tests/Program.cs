@@ -78,12 +78,25 @@ const uint Cam = 7;
     h.End(9, gone);
     h.Observe(10, gone, 60, 1, 1, 60);
     h.Rewind(50);
-    Check(h.TryAimAt(Cam, 49.9, out var a) && Near(a.Yaw, 24.95, 0.1) && !h.TryAimAt(Cam, 60, out _), "a rewind drops the aims after it");
-    Check(!h.TryAimAt(9, 60, out _) && h.TryAimAt(9, 45, out _) && h.CameraCount == 2, "a camera already gone does not come back to life, one not yet built goes");
+    Check(h.TryAimAt(Cam, 49.9, out var a) && Near(a.Yaw, 24.95, 0.1) && h.TryAimAt(Cam, 60, out a) && Near(a.Yaw, 25, 0.1), "a rewind drops the aims after it, and the aim it stops at holds");
+    Check(h.TryAimAt(9, 60, out a) && a.Yaw == 1 && h.CameraCount == 2, "a camera not built at the time holds its aim, one not yet built goes");
     h.Observe(Cam, cam, 50.1, -20, 0, 60);
     Check(h.TryAimAt(Cam, 50.2, out a) && a.Yaw == -20 && h.TryAimAt(Cam, 49.9, out a) && Near(a.Yaw, 24.95, 0.1), "the camera goes on from there");
     h.Observe(Cam, cam, 49, 99, 0, 60);
     Check(h.TryAimAt(Cam, 50.2, out a) && a.Yaw == -20, "an aim older than the newest is ignored");
+}
+
+/* ---- a quickload while the camera's craft is not flown ---- */
+{
+    var h = new AimHistory();
+    object before = new object(), after = new object();
+    h.Observe(Cam, before, 100, 60, 0, 60);
+    h.Observe(Cam, before, 110, 60, 0, 60);
+    h.End(Cam, before);
+    h.Rewind(300);
+    Check(h.TryAimAt(Cam, 250, out var a) && a.Yaw == 60 && a.Fov == 60, "a rewind after the camera went away keeps the aim it left behind");
+    h.Observe(Cam, after, 300.02, 0, 0, 70);
+    Check(h.TryAimAt(Cam, 299, out a) && a.Yaw == 60 && h.TryAimAt(Cam, 301, out a) && a.Yaw == 0 && a.Fov == 70, "the camera built after the load takes over at its first aim");
 }
 
 /* ---- never still, for 50 minutes ---- */
