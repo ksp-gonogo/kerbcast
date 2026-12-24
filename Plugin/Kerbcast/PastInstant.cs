@@ -159,6 +159,8 @@ namespace Kerbcast
         private const int MaxTraceSteps = 256;
         private const int MaxLives = 8;
         private const int MaxDepth = 16;
+        /* The most entries BeyondLight reads before leaving the craft to the solve. */
+        private const int MaxBeyondEntries = 32;
 
         /*
          * The latest t_r in [lo, min(hi, t)] solving the equation for `path`,
@@ -432,7 +434,9 @@ namespace Kerbcast
                 var path = new RingPath<TB> { Ring = ring, Track = track, Tree = tree, Frame = -1, Spin = spin, T = t };
                 DVec3 lens = default;
                 if (hi >= lo && ring.TryStateAt(track, hi, out var latest))
-                    status = SolveInFrames(ref path, ref tree, ring, track, lensBody, lensOffset, t, arrive, c, lo, latest.Body, out tr, out lens);
+                    status = latest.Body == lensBody && BeyondLight(ring, track, lensBody, lensOffset, lo, arrive, c)
+                        ? PastStatus.Unseen
+                        : SolveInFrames(ref path, ref tree, ring, track, lensBody, lensOffset, t, arrive, c, lo, latest.Body, out tr, out lens);
                 if (status == PastStatus.Found && notBefore > tr && notBefore <= hi && notBefore >= lo)
                 {
                     /* The held instant stays while its light has arrived in the frame it was drawn in. */
@@ -468,7 +472,7 @@ namespace Kerbcast
         }
 
         /* Craft `pid` at t itself when it is about the lens's body and all of it within `nearM` of the lens. */
-        private static bool Near<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double nearM, ref TB tree,
+        internal static bool Near<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double nearM, ref TB tree,
             in BodySpin spin, out PastSight sight) where TB : IBodyTree
         {
             sight = default;
@@ -481,6 +485,101 @@ namespace Kerbcast
             var path = new RingPath<TB> { Ring = ring, Track = track, Tree = tree, Frame = lensBody, Spin = spin, T = t };
             if (!path.TryAt(t, out var at)) return false;
             sight = new PastSight { Status = PastStatus.Found, Ut = t, State = path.Last, Track = track, Frame = lensBody, About = at, Near = true };
+            return true;
+        }
+
+        /*
+         * Whether no light the record sent from `lo` on can reach a lens
+         * `lensOffset` from the centre of body `body` by `arrive`, read off
+         * the record without solving: every entry from lo to the arrival
+         * coasts about that body or rests on it, and its periapsis, or its
+         * radius on the ground, keeps the craft further from the lens than
+         * light goes in arrive - lo. Turning about the lens's body keeps a
+         * radius, so this holds on the path the solve reads too. A craft
+         * that outruns a slow light would otherwise be traced in small steps
+         * through its whole record every frame to learn the same thing.
+         */
+        private static bool BeyondLight(LightHistory ring, HistoryTrack track, int body, DVec3 lensOffset, double lo, double arrive, double c)
+        {
+            double b = Math.Min(track.EndUt, arrive);
+            if (!(b >= lo) || !ring.TryBody(body, out var hb) || !(hb.Mu > 0) || !track.Find(lo, out int chunk, out int index)) return false;
+            double need = lensOffset.Magnitude + c * (arrive - lo);
+            for (int n = 0; n < MaxBeyondEntries; n++)
+            {
+                var e = track.Chunks[chunk].Items[index];
+                if (e.Body != body) return false;
+                bool more = track.Next(chunk, index, out var next);
+                if (more && LightHistoryMath.Hermite(e, next)) return false;
+                double least;
+                if (e.Kind == HistoryKind.Surface) least = e.Position.Magnitude;
+                else if (e.Kind == HistoryKind.Conic) least = Periapsis(e.Position, e.Velocity, hb.Mu);
+                else return false;
+                if (!(least > need)) return false;
+                if (!more || next.Ut > b) return true;
+                if (++index >= track.Chunks[chunk].Count)
+                {
+                    chunk++;
+                    index = 0;
+                }
+            }
+            return false;
+        }
+
+        /* The least distance from the centre a conic through `r` at `v` about a body of `mu` reaches; 0 for one falling straight in. */
+        private static double Periapsis(DVec3 r, DVec3 v, double mu)
+        {
+            var h = DVec3.Cross(r, v);
+            double h2 = DVec3.Dot(h, h);
+            double energy = 0.5 * DVec3.Dot(v, v) - mu / r.Magnitude;
+            double e = Math.Sqrt(Math.Max(0, 1 + 2 * energy * h2 / (mu * mu)));
+            return h2 / (mu * (1 + e));
+        }
+
+        /*
+         * Craft's answer for a craft of one life when it is Unseen, solved with
+         * the light taken as arriving `marginS` later, so g stays above marginS
+         * over the whole record up to that later arrival. The hold it returns
+         * keeps the answer in later frames (UnseenHold.Holds). False, with
+         * nothing to keep, unless that solve is Unseen too, or where Craft's
+         * answer could come from anything but this one solve: a craft with an
+         * earlier life, or a record still written after the lens's instant.
+         */
+        public static bool HoldUnseen<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double c,
+            ref TB tree, double spreadM, double marginS, out UnseenHold hold) where TB : IBodyTree
+        {
+            hold = default;
+            if (!(c > 0) || !(marginS > 0)) return false;
+            var track = ring.TrackFor(pid, t);
+            if (track == null || !track.HasEntries || ring.EarlierLife(track) != null) return false;
+            double lo = Math.Max(track.StartUt, ring.FloorUt);
+            double hi = Math.Min(track.EndUt, t);
+            double lastUt = track.Last.Ut;
+            if (!(hi >= lo) || lastUt > hi || !ring.TryStateAt(track, hi, out var latest)) return false;
+            int frame = CommonAncestor(ref tree, lensBody, latest.Body);
+            if (frame < 0 || !TryAbout(ref tree, lensBody, frame, t, out var lensAt)) return false;
+            var spin = ring.SpinOf(lensBody);
+            double arrive = t - spreadM / c;
+            if (!(latest.Body == lensBody && BeyondLight(ring, track, lensBody, lensOffset, lo, arrive + marginS, c)))
+            {
+                var path = new RingPath<TB> { Ring = ring, Track = track, Tree = tree, Frame = frame, Spin = spin, T = t };
+                double lensDistance = lensOffset.Magnitude + (t - arrive) * c;
+                double bound = ring.MaxSpeedAbout(track, frame, spin, t - lo, lensDistance, c);
+                if (Solve(ref path, lensAt + lensOffset, arrive + marginS, c, bound, lo, track.EndUt, out _) != PastStatus.Unseen) return false;
+            }
+            /* The lens's body moves about the frame, and the path about it turns with t: no faster than these. */
+            double drift = frame == lensBody ? 0 : ring.BodySpeedBound(lensBody, frame);
+            if (spin.Turns)
+            {
+                double reach = spin.TopRadiusM;
+                foreach (var s in track.Spheres)
+                    if (s.Body == spin.Body) reach = Math.Max(reach, s.RadiusM);
+                drift += spin.Rate.Magnitude * reach;
+            }
+            hold = new UnseenHold
+            {
+                Track = track, Entries = track.EntryCount, LastUt = lastUt, EndUt = track.EndUt, Lo = lo, Generation = ring.Generation,
+                C = c, LensBody = lensBody, T = t, Arrive = arrive, LensOffset = lensOffset, MarginS = marginS, DriftMs = drift,
+            };
             return true;
         }
 
@@ -1563,6 +1662,41 @@ namespace Kerbcast
                 return true;
             }
             return Kepler.TryOffset(body, ut, out offset);
+        }
+    }
+
+    /*
+     * A craft proved Unseen with MarginS to spare (PastInstant.HoldUnseen),
+     * kept so that later frames need not trace it again. g at a fixed
+     * instant falls by no more than the arrival moving on, plus over c the
+     * lens's own move about its body, its body's move about the solve's
+     * frame and the turning of the path with t, those two together no faster
+     * than DriftMs. While that adds up to less than the margin, on the same
+     * record, ring, light speed and lens body, the craft is still Unseen.
+     */
+    internal struct UnseenHold
+    {
+        public HistoryTrack Track;
+        public int Entries;
+        public double LastUt, EndUt, Lo;
+        public long Generation;
+        public double C;
+        public int LensBody;
+        public double T, Arrive;
+        public DVec3 LensOffset;
+        public double MarginS, DriftMs;
+
+        /* Whether craft `pid` is still Unseen from a lens `lensOffset` from body `lensBody` at t, its light arriving at `arrive`. */
+        public bool Holds(LightHistory ring, uint pid, double t, double arrive, int lensBody, DVec3 lensOffset, double c)
+        {
+            if (Track == null || ring.Generation != Generation || c != C || lensBody != LensBody) return false;
+            var track = ring.TrackFor(pid, t);
+            if (track != Track || track.EntryCount != Entries || track.EndUt != EndUt || track.Last.Ut != LastUt
+                || ring.EarlierLife(track) != null) return false;
+            /* The record's start and the floor can only have narrowed it, and its last entry still comes before the instant, so the frame is the same. */
+            if (Math.Max(track.StartUt, ring.FloorUt) < Lo || LastUt > Math.Min(track.EndUt, t)) return false;
+            double used = arrive - Arrive + ((lensOffset - LensOffset).Magnitude + DriftMs * Math.Abs(t - T)) / c;
+            return used < MarginS;
         }
     }
 

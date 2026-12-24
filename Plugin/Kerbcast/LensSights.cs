@@ -33,12 +33,23 @@ namespace Kerbcast
      * one before, so the light has arrived at each of them.
      *
      * Each craft keeps its instant hold here too, so the instant drawn on any
-     * camera of the craft never steps back.
+     * camera of the craft never steps back, and a craft whose light has not
+     * arrived keeps the proof of it for as long as that proof lasts
+     * (UnseenHold), rather than being traced again every frame.
      */
     internal sealed class LensSights
     {
         private const int MinKeep = 64;
         private const double StaleUt = 60;
+        /*
+         * The margins, in seconds of light time, that an Unseen craft is
+         * proved Unseen by: each held one asks for four times as much next,
+         * each one that fails for a quarter, and below the least the craft is
+         * solved plainly for RestAsks asks before it is tried again.
+         */
+        private const double MinMarginS = 1;
+        private const double MaxMarginS = 1024;
+        private const int RestAsks = 30;
 
         private sealed class Seen
         {
@@ -51,6 +62,10 @@ namespace Kerbcast
             public long Generation;
             public LensSight Sight;
             public InstantHold Hold;
+            /* The proof it is Unseen, the margin the next proof asks for, 0 for none, and asks left before trying again. */
+            public UnseenHold Unseen;
+            public double MarginS;
+            public int Rest;
         }
 
         private readonly Dictionary<uint, Seen> _seen = new Dictionary<uint, Seen>();
@@ -67,9 +82,10 @@ namespace Kerbcast
         public double SpreadM => Math.Max(_spreadNow, _spreadBefore);
         /* The game time when a camera last asked for these sights, whatever instant it shows. */
         public double AskedUt { get; set; } = double.NaN;
-        /* Solves run, against sights answered from the frame's earlier solve. */
+        /* Solves run, against sights answered from the frame's earlier solve, and Unseen sights answered by a proof from an earlier frame. */
         public long Solves { get; private set; }
         public long Shared { get; private set; }
+        public long Held { get; private set; }
 
         /* Takes in a camera `distanceM` from the solve point asking at render UT `t`. */
         public void Cover(double t, double distanceM)
@@ -103,21 +119,49 @@ namespace Kerbcast
                 Shared++;
                 return seen.Sight;
             }
-            Solves++;
+            /* A craft Unseen last time from this lens, ring and light speed may still be, and proving it once lasts many frames. */
+            bool wasUnseen = seen.Sight.Status == PastStatus.Unseen && seen.Generation == ring.Generation && seen.C == c && seen.LensBody == lensBody;
+            /* The proof is of light only, and a craft come inside the boundary is seen without it. */
+            if (wasUnseen && NearM > 0 && PastInstant.Near(ring, pid, t, lensBody, lensOffset, NearM, ref tree, ring.SpinOf(lensBody), out _)) wasUnseen = false;
+            double spread = SpreadM;
             seen.T = t;
             seen.Lens = lensOffset;
-            seen.Spread = SpreadM;
+            seen.Spread = spread;
             seen.Near = NearM;
             seen.C = c;
             seen.LensBody = lensBody;
             seen.Generation = ring.Generation;
+            if (wasUnseen && seen.Unseen.Holds(ring, pid, t, t - spread / c, lensBody, lensOffset, c))
+            {
+                Held++;
+                return seen.Sight;
+            }
+            if (wasUnseen && seen.MarginS > 0 && (seen.Rest == 0 || --seen.Rest == 0))
+            {
+                Solves++;
+                if (PastInstant.HoldUnseen(ring, pid, t, lensBody, lensOffset, c, ref tree, spread, seen.MarginS, out seen.Unseen))
+                {
+                    seen.MarginS = Math.Min(MaxMarginS, seen.MarginS * 4);
+                    return seen.Sight;
+                }
+                seen.MarginS *= 0.25;
+                if (seen.MarginS < MinMarginS)
+                {
+                    seen.MarginS = MinMarginS;
+                    seen.Rest = RestAsks;
+                }
+            }
+            Solves++;
+            seen.Unseen = default;
             double notBefore = seen.Hold.NotBefore(t, ring.Generation, c, lensBody);
-            var sight = PastInstant.Craft(ring, pid, t, lensBody, lensOffset, c, ref tree, notBefore, seen.Hold.Frame, SpreadM, NearM);
+            var sight = PastInstant.Craft(ring, pid, t, lensBody, lensOffset, c, ref tree, notBefore, seen.Hold.Frame, spread, NearM);
             seen.Sight = new LensSight
             {
                 Status = sight.Status, Pid = pid, Ut = sight.Ut, State = sight.State, Track = sight.Track, Frame = sight.Frame, About = sight.About,
                 Near = sight.Near,
             };
+            if (sight.Status != PastStatus.Unseen) seen.MarginS = 0;
+            else if (seen.MarginS == 0) seen.MarginS = MinMarginS;
             if (!sight.Found)
             {
                 seen.Hold.Reset();

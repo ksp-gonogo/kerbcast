@@ -1326,6 +1326,60 @@ bool IsLatest<T>(ref T path, DVec3 lens, double tt, double c, double k, double t
     Check(sharedUs < ownUs, "sharing the solve costs less than a solve per camera");
 }
 
+/*
+ * ---- a craft whose light has not arrived is not traced again every frame ----
+ * At a light speed of a few m/s every craft outruns light, so proving one
+ * Unseen walks the whole record in small steps. A lens on a climbing craft
+ * asks about a craft in orbit, never seen, and one on the ground nearby whose
+ * record starts just before the instant, seen once its first light arrives.
+ */
+{
+    const double c = 7.4948;
+    var tree = new Tree { KerbinAt = new DVec3(1.36e10, 0, 0), KerbinVel = new DVec3(0, 9285, 0) };
+    var ring = NewRing(c);
+    double r = 700000, v = Math.Sqrt(MuKerbin / r);
+    ring.Record(LightHistory.CraftKey(7), State(0, Kerbin, new DVec3(r, 0, 0), new DVec3(0, v, 0)), HistoryReason.Start);
+    var pad = new DVec3(0, 600000, 0);
+    var turning = new DVec3(0, 0, 1.7e-5);
+    ring.Record(LightHistory.CraftKey(8), new HistoryState
+    {
+        Ut = 3990, Body = Kerbin, Kind = HistoryKind.Surface, Position = pad + new DVec3(450, 0, 0), Velocity = DVec3.Cross(turning, pad),
+        Attitude = DQuat.Identity, AngularVelocity = turning,
+    }, HistoryReason.Start);
+
+    const int Frames = 6000;
+    var lens = new LensSights();
+    bool same = true;
+    int unseen = 0, found = 0, firstFound = -1, freshFirst = -1;
+    long orbitSolves = 0;
+    for (int f = 0; f < Frames; f++)
+    {
+        double t = 4000 + f / 60.0;
+        var eye = pad + new DVec3(0, 3 * (t - 4000), 0);
+        long before = lens.Solves;
+        var far = lens.See(ring, 7, t, Kerbin, eye, c, ref tree);
+        orbitSolves += lens.Solves - before;
+        var farFresh = PastInstant.Craft(ring, 7, t, Kerbin, eye, c, ref tree);
+        same &= far.Status == farFresh.Status && far.Status == PastStatus.Unseen;
+        var near = lens.See(ring, 8, t, Kerbin, eye, c, ref tree);
+        var nearFresh = PastInstant.Craft(ring, 8, t, Kerbin, eye, c, ref tree);
+        same &= near.Status == nearFresh.Status && (!near.Found || near.Ut >= nearFresh.Ut);
+        if (near.Status == PastStatus.Unseen) unseen++;
+        if (near.Found) { found++; if (firstFound < 0) firstFound = f; }
+        if (nearFresh.Found && freshFirst < 0) freshFirst = f;
+    }
+    Check(same && unseen > 0 && found > 0 && firstFound == freshFirst,
+        $"held or solved, every frame gives a fresh solve's answer: the ground craft first seen at frame {firstFound} ({freshFirst} solved fresh), {unseen} frames before");
+    Check(orbitSolves <= Frames / 50, $"a craft never seen is traced {orbitSolves} times in {Frames} frames, not once a frame");
+
+    var held = new LensSights();
+    for (int f = 0; f < 10; f++) held.See(ring, 8, 4000 + f / 60.0, Kerbin, pad, c, ref tree);
+    long proofs = held.Held;
+    held.NearM = 10000;
+    var inside = held.See(ring, 8, 4000 + 10 / 60.0, Kerbin, pad, c, ref tree);
+    Check(proofs > 0 && inside.Found && inside.Near, "a craft held Unseen is seen at once when it is inside the boundary");
+}
+
 /* ---- identity at the past instant: docks, splits, part loss, ends ---- */
 {
     const double c = 1e5;
