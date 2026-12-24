@@ -365,6 +365,8 @@ namespace Kerbcast
         // discrete set-fov and hold-to-zoom animate rather than snap. Initialised
         // to the camera's starting FoV in the constructor (snapped, not slewed).
         private float _fovTarget;
+        /* A part camera on a live part that can pan or zoom: its aim goes into the save. */
+        private readonly bool _keepsAim;
         // Last-seen absolute-command sequence numbers (panSeq / fovSeq in
         // control.json). control.json is a full-state snapshot the sidecar
         // re-serialises on *every* command, so the stale absolute panYaw /
@@ -574,6 +576,25 @@ namespace Kerbcast
             var part = mount.OwningPart;
             _partFlightId = part != null ? part.flightID : 0;
             _partPid = part != null ? part.persistentId : 0;
+            /*
+             * A part camera keeps its pan and zoom through a load, as the save
+             * left them. A mod or viewer aiming it afterwards moves it on as
+             * usual, as this only sets where it starts.
+             */
+            _keepsAim = mount is HullcamMountSource && (_pan != null || SupportsZoom);
+            if (_keepsAim && SavedAimsScenario.Aims.TryGet(flightId, out var saved))
+            {
+                if (_pan != null)
+                {
+                    _panYawCurrent = _panYawTarget = SavedAims.Within(saved.Yaw, _pan.YawMin, _pan.YawMax);
+                    _panPitchCurrent = _panPitchTarget = SavedAims.Within(saved.Pitch, _pan.PitchMin, _pan.PitchMax);
+                }
+                if (SupportsZoom)
+                {
+                    Fov = _fovTarget = SavedAims.Within(saved.Fov, FovMin, FovMax);
+                    mount.Zoom.SetFov(Fov);
+                }
+            }
             NoteIds();
             if (mount is KeptMountSource kept) NoteKept(kept);
             _cachedPartName = mount.PartName;
@@ -608,7 +629,7 @@ namespace Kerbcast
             /* The lens is fixed to its joint as the part was modelled, at rest. */
             _pan?.ToRest();
             try { SetCameras(); }
-            finally { _pan?.Steer(_pan.Yaw, _pan.Pitch); }
+            finally { _pan?.Steer(_panYawCurrent, _panPitchCurrent); }
             ApplyLayers();
             BuildHullcamFilter();
         }
@@ -2169,6 +2190,7 @@ namespace Kerbcast
             }
 
             LightHistoryHost.RecordAim(FlightId, this, _panYawCurrent, _panPitchCurrent, Fov);
+            if (_keepsAim) SavedAimsScenario.Aims.Note(FlightId, _partFlightId, _panYawTarget, _panPitchTarget, _fovTarget);
 
             // Subscriber-aware skip: when no peer is subscribed, skip all
             // rendering work — no camera.Render() calls, no readback, no

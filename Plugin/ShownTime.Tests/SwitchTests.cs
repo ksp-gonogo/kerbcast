@@ -63,7 +63,7 @@ static partial class Program
         Check(frame.Contains("meta.ShowsPresent = !past && Rig == null"), "in flight: only a part camera's present frame can be refused");
         string mount = File.ReadAllText(Path.Combine(dir, "HullcamMountSource.cs"));
         string built = Between(camera, "_capture.BuildTargets(renderWidth, renderHeight);", "ApplyLayers();");
-        Check(built.Contains("_pan?.ToRest();") && built.Contains("_pan?.Steer(_pan.Yaw, _pan.Pitch);") && mount.Contains("_pan?.ToRest();"),
+        Check(built.Contains("_pan?.ToRest();") && built.Contains("_pan?.Steer(_panYawCurrent, _panPitchCurrent);") && mount.Contains("_pan?.ToRest();"),
             "joint: the lens is measured on the head at rest, and the head is turned back");
     }
 }
