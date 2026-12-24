@@ -341,7 +341,7 @@ namespace Kerbcast.Api
          * record for an earlier instant. For an
          * instant the kerbal sat in no seat, EVA included, it is black with <see cref="UndrawnReason.NotSeated"/>. A
          * portrait is taken while the kerbal sits in the craft the player flies, once per look (suit, helmet), and the
-         * one shown for an instant is the latest taken at or before it, else the earliest. With
+         * one shown for an instant is the latest taken at or before it; before the first there is none. With
          * <see cref="KeepHistory"/> a kerbal camera stays listed and served after its kerbal leaves the scene, goes out
          * or dies, for KeepHistory's seconds and through scene changes; given no instant it then shows what the record
          * says of the present. A clock that reaches the present shows the live portrait again.
@@ -362,7 +362,8 @@ namespace Kerbcast.Api
          * then and a portrait can be shown, otherwise <see cref="UndrawnReason.NotSeated"/>,
          * <see cref="UndrawnReason.NoStill"/>, <see cref="UndrawnReason.NoRecord"/> or
          * <see cref="UndrawnReason.NoLightSpeed"/>. The answer holds for now only: NoStill turns to None once a portrait
-         * is taken, and a later instant can give another reason.
+         * taken at or before that instant is kept, so for a past instant it rarely does, and a later instant can give
+         * another reason.
          * </summary>
          */
         UndrawnReason DrawableAt(uint flightId, double ut);

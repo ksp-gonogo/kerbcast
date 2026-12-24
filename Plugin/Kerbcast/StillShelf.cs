@@ -74,16 +74,17 @@ namespace Kerbcast
             return true;
         }
 
-        /* The portrait for instant `ut`: the latest taken at or before it, else the earliest. Null when there is none. */
+        /* The portrait for instant `ut`: the latest taken at or before it. Null when there is none, since a later one shows a look that instant had not seen. */
         public T Pick(string kerbal, double ut) => Pick(kerbal, ut, out _);
 
         public T Pick(string kerbal, double ut, out double takenUt)
         {
             takenUt = double.NaN;
             if (kerbal == null || !_kerbals.TryGetValue(kerbal, out var list) || list.Count == 0) return null;
-            int found = 0;
+            int found = -1;
             for (int i = 0; i < list.Count; i++)
                 if (list[i].Ut <= ut) found = i;
+            if (found < 0) return null;
             takenUt = list[found].Ut;
             return list[found].Image;
         }

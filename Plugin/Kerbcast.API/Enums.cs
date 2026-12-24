@@ -314,9 +314,10 @@ namespace Kerbcast.Api
         NotSeated = 8,
         /**
          * <summary>
-         * A kerbal camera's kerbal sat in a seat at that instant, but Kerbcast has no portrait of it to show: one is
-         * taken only while the kerbal sits in the craft the player flies, and portraits are not saved with the game. It
-         * changes while the feed is open: the picture comes once a portrait has been taken. Added with
+         * A kerbal camera's kerbal sat in a seat at that instant, but Kerbcast has no portrait of it taken at or before
+         * that instant: one is taken only while the kerbal sits in the craft the player flies, and portraits are not
+         * saved with the game. It changes while the feed is open: the picture comes once the shown instant reaches a
+         * portrait. Added with
          * <see cref="ApiFeature.CrewStill"/>.
          * </summary>
          */

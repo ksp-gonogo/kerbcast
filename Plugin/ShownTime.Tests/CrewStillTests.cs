@@ -38,13 +38,13 @@ static partial class Program
         var second = Put("Jeb", "helmet", 300);
         Check(shelf.Pick("Jeb", 200) == first && shelf.Pick("Jeb", 300) == second && shelf.Pick("Jeb", 900) == second,
             "an instant shows the latest still taken at or before it");
-        Check(shelf.Pick("Jeb", 50) == first, "an instant before every still shows the earliest");
+        Check(shelf.Pick("Jeb", 50) == null && shelf.Pick("Jeb", 100) == first, "an instant before every still shows none");
         Check(!first.Released, "a retake never replaces the still for earlier instants");
         Put("Jeb", "suit", 500);
         Put("Jeb", "helmet", 700);
         Check(shelf.CountOf("Jeb") == StillShelf<Image>.PerKerbal && !first.Released && second.Released,
             $"a kerbal keeps at most {StillShelf<Image>.PerKerbal}: a middle one goes, never the earliest");
-        Check(shelf.Pick("Jeb", 50) == first && shelf.Pick("Jeb", 400) == first,
+        Check(shelf.Pick("Jeb", 50) == null && shelf.Pick("Jeb", 400) == first,
             "so an instant falls back to an older still, never to a newer one");
         shelf.Trim(600);
         Check(shelf.CountOf("Jeb") == 2 && shelf.Pick("Jeb", 600).Name == "Jeb@500", "a trim keeps the still in force at the floor and those after");
