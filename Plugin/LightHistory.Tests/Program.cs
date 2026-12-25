@@ -1966,6 +1966,48 @@ PartRecord[] Parts(uint first, int count)
         "and comes back from a save");
 }
 
+/* A procedural fairing's shell is kept with its shape, every section of it, until its panels go, and a save brings it back. */
+{
+    var r0 = new DVec3(700000, 0, 0); var v0 = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(7, State(0, Kerbin, r0, v0), true, true);
+    h.SetComposition(7, 0, Parts(71, 1), 0, 0, 0);
+    float[] heights = { 0.3f, 2.1f, 5.4f, 7.25f }, radii = { 1.25f, 1.6f, 1.6f, 0.375f };
+    for (int i = 0; i <= 160; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        bool standing = ut < 20;
+        int count = standing ? heights.Length : 0;
+        h.ObservePartState(7, 71, 2, StateChannel.Look, FairingLook.Of(true, count), true, ut);
+        if (count < 2) continue;
+        h.ObservePartState(7, 71, 2, StateChannel.FairingSides, 3f, true, ut);
+        h.ObservePartState(7, 71, 2, StateChannel.FairingSections, count, true, ut);
+        for (int s = 0; s < count; s++)
+        {
+            h.ObservePartState(7, 71, 2, FairingLook.Height(s), heights[s], true, ut);
+            h.ObservePartState(7, 71, 2, FairingLook.Radius(s), radii[s], true, ut);
+        }
+    }
+    bool Shape(LightHistory ring, double ut)
+    {
+        if (!ring.TryPartStateAt(71, 2, StateChannel.FairingSections, ut, out float n) || n != heights.Length) return false;
+        if (!ring.TryPartStateAt(71, 2, StateChannel.FairingSides, ut, out float sides) || sides != 3f) return false;
+        for (int s = 0; s < heights.Length; s++)
+            if (!ring.TryPartStateAt(71, 2, FairingLook.Height(s), ut, out float hs) || hs != heights[s]
+                || !ring.TryPartStateAt(71, 2, FairingLook.Radius(s), ut, out float rs) || rs != radii[s]) return false;
+        return true;
+    }
+    bool Stands(LightHistory ring, double ut) => ring.TryPartStateAt(71, 2, StateChannel.Look, ut, out float look) && FairingLook.IsStanding(look);
+    Check(Stands(h, 10) && Shape(h, 10), "a fairing stands with every section's height and radius as built");
+    Check(!Stands(h, 30), "and is gone once its panels go");
+    Check(FairingLook.Of(true, 1) == FairingLook.Jettisoned && FairingLook.Kept(40) == FairingLook.MaxSections
+        && (int)FairingLook.Radius(FairingLook.MaxSections - 1) < 256,
+        "a shell of one section is not drawn, and the most sections kept fit in a channel");
+    var again = NewRing();
+    Check(again.Load(h.Save(45, 1 << 20, out _), 45, out _) && again.LoadNote == null && Stands(again, 10) && Shape(again, 10) && !Stands(again, 30),
+        "and all of it comes back from a save");
+}
+
 /* A launch clamp stands its tower on the ground: the stretch and the turn the game gave it are kept, and its arm is held until it lets go. */
 {
     Check(ClampLook.ScaleOf(12.5f, 2.5f) == 5f && ClampLook.ScaleOf(3f, 0f) == 1f && ClampLook.ScaleOf(3f, -1f) == 1f

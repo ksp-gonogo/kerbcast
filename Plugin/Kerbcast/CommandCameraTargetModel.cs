@@ -130,6 +130,7 @@ namespace Kerbcast
                     _statesFrom = Math.Max(_statesFrom, from);
                     continue;
                 }
+                if (pose.Fairs) changed |= ShowFairing(states, pose, ut);
                 if (pose.Stretches)
                 {
                     if (TryStretch(states, pose, ut, ref from, out float height, out var turn)) changed |= pose.Stretch(height, turn);
@@ -152,6 +153,7 @@ namespace Kerbcast
                 pose.Lean(states.TryRead(pose.Part, pose.Module.Index, StateChannel.ChuteSpread, ut, out float most, ref from, ref _statesUntil) ? most : 0);
                 _statesFrom = Math.Max(_statesFrom, from);
             }
+            if (changed) DressFairings();
             if (changed) Settle();
             if (changed && Parts != null) Radius = Math.Max(_stillRadius, Reach(_posedMeshes, ComOf(Parts)));
             ShowHeat(states, ut);
@@ -355,6 +357,70 @@ namespace Kerbcast
             return true;
         }
 
+        private readonly float[] _heights = new float[FairingLook.MaxSections];
+        private readonly float[] _radii = new float[FairingLook.MaxSections];
+
+        /* A fairing's shell as the history has its shape at `ut`, built again only when the shape changed. True when it was. */
+        private bool ShowFairing(PartStateHistory states, PartPose pose, double ut)
+        {
+            float sides = Read(states, pose, StateChannel.FairingSides, ut, float.NaN);
+            int count = FairingLook.Kept((int)Read(states, pose, StateChannel.FairingSections, ut, 0f));
+            for (int i = 0; i < count; i++)
+            {
+                _heights[i] = Read(states, pose, FairingLook.Height(i), ut, float.NaN);
+                _radii[i] = Read(states, pose, FairingLook.Radius(i), ut, float.NaN);
+                if (float.IsNaN(_heights[i]) || float.IsNaN(_radii[i])) return false;
+            }
+            return BuildFairing(pose, sides, count);
+        }
+
+        private bool BuildFairing(PartPose pose, float sides, int count)
+        {
+            if (!pose.Fairing(sides, count, _heights, _radii)) return false;
+            TakeIn(pose.Panels);
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            Debug.Log($"[Kerbcast][PICTURE] event=fairing-built craft={PersistentId} part={pose.Part} sides={sides.ToString("F0", inv)} sections={count} "
+                + $"height={(count > 0 ? _heights[count - 1] : 0f).ToString("F2", inv)} panels={pose.Panels.Count} standing={!float.IsNaN(pose.Shown) && FairingLook.IsStanding(pose.Shown)}");
+            return true;
+        }
+
+        /* Panels built after the model was finished: hidden like the rest until the model is shown, moved with the rest if it is moved now, and measured. */
+        private void TakeIn(List<GameObject> panels)
+        {
+            _renderers.RemoveAll(r => r == null);
+            foreach (var go in panels)
+            {
+                var r = go != null ? go.GetComponent<MeshRenderer>() : null;
+                if (r == null) continue;
+                r.enabled = false;
+                if (_layer >= 0)
+                {
+                    _moved.Add(new Moved { Renderer = r, Layer = go.layer, Probes = r.reflectionProbeUsage });
+                    go.layer = _layer;
+                    r.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+                }
+                _renderers.Add(r);
+            }
+            Radius = MeasureRadius(Parts != null ? ComOf(Parts) : Vector3.zero);
+        }
+
+        /* A fairing's panels wear the variant chosen on their part, which another pose of the same part shows. */
+        private void DressFairings()
+        {
+            for (int i = 0; i < _poses.Count; i++)
+            {
+                var fairing = _poses[i];
+                if (!fairing.Fairs) continue;
+                for (int j = 0; j < _poses.Count; j++)
+                {
+                    var v = _poses[j];
+                    if (v.Part != fairing.Part || v.Module.Kind != PartStateKind.Variant) continue;
+                    fairing.DressFairing(float.IsNaN(v.Shown) ? -1 : (int)v.Shown, (ModulePartVariants)v.Module.Prefab);
+                    break;
+                }
+            }
+        }
+
         private bool TryStretch(PartStateHistory states, PartPose pose, double ut, ref double from, out float height, out Quaternion turn)
         {
             turn = Quaternion.identity;
@@ -432,6 +498,18 @@ namespace Kerbcast
                 {
                     var pose = _poses[at];
                     if (pose.Suspends) { if (PartStates.TryPlace(pose.Module, pps, out var place)) changed |= pose.Place(place); }
+                    else if (pose.Fairs)
+                    {
+                        if (!PartStates.TryFairing(pose.Module, pps, out bool standing, out float sides, out var sections)) continue;
+                        int count = FairingLook.Kept(sections.Count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            _heights[i] = sections[i].h;
+                            _radii[i] = sections[i].r;
+                        }
+                        changed |= pose.Show(FairingLook.Of(standing, count));
+                        changed |= BuildFairing(pose, sides, count);
+                    }
                     else if (pose.Moves) { if (PartStates.TryServo(pose.Module, pps, out var servoAt, out var servoTurn)) changed |= pose.Move(servoAt, servoTurn); }
                     else
                     {
@@ -446,6 +524,7 @@ namespace Kerbcast
                 }
                 from = at;
             }
+            if (changed) DressFairings();
             if (changed) Settle();
             if (first || changed) Radius = MeasureRadius(Vector3.zero);
         }
@@ -574,7 +653,7 @@ namespace Kerbcast
             }
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             Debug.Log($"{Tag} cam={flightId} target model built: {what} parts={parts} skipped={skipped} "
-                + $"renderers={m._renderers.Count} radius={m.Radius:F1}m buildMs={ms:F1} hooks={m._hooks.Count} posed={m._poses.Count} (fairings not reproduced)");
+                + $"renderers={m._renderers.Count} radius={m.Radius:F1}m buildMs={ms:F1} hooks={m._hooks.Count} posed={m._poses.Count}");
             return m;
         }
 
@@ -656,6 +735,7 @@ namespace Kerbcast
         {
             foreach (var h in _hooks) if (h != null) UnityEngine.Object.Destroy(h);
             _hooks.Clear();
+            for (int i = 0; i < _poses.Count; i++) if (_poses[i].Fairs) _poses[i].DropPanels();
             if (_root != null) UnityEngine.Object.Destroy(_root);
         }
 

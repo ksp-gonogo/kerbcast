@@ -43,6 +43,11 @@ namespace Kerbcast
         MovingTurnX = 21,
         MovingTurnY = 22,
         MovingTurnZ = 23,
+        /* A procedural fairing's sides and its number of cross sections; its Look is whether the shell stands (FairingLook). */
+        FairingSides = 24,
+        FairingSections = 25,
+        /* The first of FairingLook.MaxSections pairs, each a section's height then its radius, in metres (FairingLook.Height and Radius). */
+        FairingShape = 26,
     }
 
     [System.Flags]

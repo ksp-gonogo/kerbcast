@@ -24,6 +24,7 @@ namespace Kerbcast
         Light,
         Servo,
         Surface,
+        Fairing,
     }
 
     /* One module of a part type whose state is recorded, with what it takes to show that state on a copy of the part's model. */
@@ -60,7 +61,8 @@ namespace Kerbcast
      * colour and the turn of its head (LightLook); BaseServo (robotic hinges,
      * rotors and pistons), where its moving half stands; ModuleControlSurface
      * and ModuleAeroSurface (airbrakes), how the surface is turned while its
-     * craft is loaded; and ModuleJettison, an engine's shroud or a service
+     * craft is loaded; ModuleProceduralFairing, its shell's shape and whether
+     * it stands (FairingLook); and ModuleJettison, an engine's shroud or a service
      * module's panels on or off (ShroudLook); LaunchClamp, its tower stretched
      * to the ground and its arm held or let go (ClampLook); and
      * FXModuleAnimateThrottle where it runs a clip along its own lagging
@@ -69,8 +71,9 @@ namespace Kerbcast
      * (PanelTurn, ChuteLook.TryAirflow).
      * Not covered: wheel steering, a foot's tilt to the ground, a rotor's spin
      * between readings, a control surface or airbrake of a craft out of the scene, a
-     * kerbal's own parachute, parachute modules of other mods, fairings,
-     * control surfaces, and a lamp's blinking and fading.
+     * kerbal's own parachute, parachute modules of other mods, a fairing's
+     * flags and its panels' fall once jettisoned, and a lamp's blinking and
+     * fading.
      *
      * The game's animation classes are reached by name: they live in an
      * assembly this project does not otherwise need to build.
@@ -140,6 +143,8 @@ namespace Kerbcast
                     return string.IsNullOrEmpty(sv.servoTransformName) ? null : new PartStateModule { Kind = PartStateKind.Servo };
                 case ModuleControlSurface cs:
                     return string.IsNullOrEmpty(cs.transformName) ? null : new PartStateModule { Kind = PartStateKind.Surface };
+                case ModuleProceduralFairing _:
+                    return new PartStateModule { Kind = PartStateKind.Fairing };
                 case LaunchClamp c:
                     return Animated(PartStateKind.Clamp, animations, c.anim_decouple_name, c.trf_animationRoot_name)
                         ?? new PartStateModule { Kind = PartStateKind.Clamp };
@@ -259,11 +264,28 @@ namespace Kerbcast
                     var moving = sv.part.FindModelTransform(sv.servoTransformName);
                     if (moving != null) ObserveMoving(ring, craft, part, m.Index, moving.localPosition, moving.localRotation, jump || sv is Expansions.Serenity.ModuleRoboticServoRotor, ut);
                     return;
+                case PartStateKind.Fairing:
+                    if (live is ModuleProceduralFairing pf && pf.xSections != null) ObserveFairing(ring, craft, part, m.Index, true, pf.nArcs, pf.xSections, ut);
+                    return;
                 case PartStateKind.Surface:
                     if (!(live is ModuleControlSurface cs) || cs.part == null) return;
                     var surface = cs.part.FindModelTransform(cs.transformName);
                     if (surface != null) ObserveMoving(ring, craft, part, m.Index, surface.localPosition, surface.localRotation, jump, ut);
                     return;
+            }
+        }
+
+        private static void ObserveFairing(LightHistory ring, uint craft, uint part, byte module, bool standing, float sides, List<ProceduralFairings.FairingXSection> sections, double ut)
+        {
+            int count = FairingLook.Kept(sections.Count);
+            ring.ObservePartState(craft, part, module, StateChannel.Look, FairingLook.Of(standing, count), true, ut);
+            if (count < 2) return;
+            ring.ObservePartState(craft, part, module, StateChannel.FairingSides, sides, true, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.FairingSections, count, true, ut);
+            for (int i = 0; i < count; i++)
+            {
+                ring.ObservePartState(craft, part, module, FairingLook.Height(i), sections[i].h, true, ut);
+                ring.ObservePartState(craft, part, module, FairingLook.Radius(i), sections[i].r, true, ut);
             }
         }
 
@@ -421,6 +443,10 @@ namespace Kerbcast
                 if (TryLamp(m, p, out bool on, out var colour, out float turn, out float pitch))
                     ObserveLamp(ring, craft, p.persistentId, m.Index, on, colour.r, colour.g, colour.b, turn, pitch, ut);
             }
+            else if (m.Kind == PartStateKind.Fairing)
+            {
+                if (TryFairing(m, p, out bool standing, out float sides, out var sections)) ObserveFairing(ring, craft, p.persistentId, m.Index, standing, sides, sections, ut);
+            }
             else if (m.Kind == PartStateKind.Servo)
             {
                 if (TryServo(m, p, out var at, out var turn)) ObserveMoving(ring, craft, p.persistentId, m.Index, at, turn, true, ut);
@@ -443,6 +469,26 @@ namespace Kerbcast
             colour = new Color(r, g, b);
             turn = Number(node, "rotationAngle", prefab.rotationAngle);
             pitch = Number(node, "pitchAngle", prefab.pitchAngle);
+            return true;
+        }
+
+        /* A saved fairing: whether its shell stands, its sides and its sections from the base up, as the module loads them. False when the save has no such module. */
+        public static bool TryFairing(PartStateModule m, ProtoPartSnapshot part, out bool standing, out float sides, out List<ProceduralFairings.FairingXSection> sections)
+        {
+            standing = false;
+            sides = 0;
+            sections = null;
+            var node = m.Kind == PartStateKind.Fairing ? Values(m, part) : null;
+            if (node == null) return false;
+            sides = Number(node, "nArcs", ((ModuleProceduralFairing)m.Prefab).nArcs);
+            sections = new List<ProceduralFairings.FairingXSection>();
+            foreach (var x in node.GetNodes("XSECTION"))
+            {
+                float h = Number(x, "h", float.NaN), r = Number(x, "r", float.NaN);
+                if (Finite(h) && Finite(r)) sections.Add(new ProceduralFairings.FairingXSection { h = h, r = r });
+            }
+            sections.Sort((a, b) => a.h.CompareTo(b.h));
+            standing = node.GetValue("fsm") != FairingLook.DeployedState;
             return true;
         }
 
@@ -636,6 +682,14 @@ namespace Kerbcast
         private readonly List<GameObject> _hid = new List<GameObject>();
         /* A structural node's mesh, as the part finds it by name. */
         private readonly GameObject _structure;
+        /* A fairing's model, which its shell hangs from as the game builds it, the panels built for the shape last shown, and the variant they wear. */
+        private readonly Transform _fairingModel;
+        private readonly List<GameObject> _panels;
+        private readonly List<bool> _caps;
+        private string _fairingKey;
+        private int _fairingVariant = -1;
+        private ModulePartVariants _fairingVariants;
+        private static readonly Dictionary<string, Material[]> s_fairingMaterials = new Dictionary<string, Material[]>();
         /* A robotic part's moving half or a control surface, and where it was last put. */
         private readonly Transform _moving;
         private Vector3 _movingAt;
@@ -665,6 +719,13 @@ namespace Kerbcast
             Module = module;
             _model = model;
             _animated = animated;
+            if (module.Prefab is ModuleProceduralFairing)
+            {
+                _fairingModel = model;
+                _panels = new List<GameObject>();
+                _caps = new List<bool>();
+                return;
+            }
             if (module.Prefab is ModuleParachute c)
             {
                 foreach (var t in model.GetComponentsInChildren<Transform>(true))
@@ -960,6 +1021,156 @@ namespace Kerbcast
             return true;
         }
 
+        public bool Fairs => _fairingModel != null;
+
+        /* The look last shown, NaN before any. */
+        public float Shown => _shown;
+
+        /*
+         * Builds the fairing's shell for a shape, as ModuleProceduralFairing
+         * does in flight: its own panel code, run with the prefab's settings
+         * and the recorded sides. Only when the shape has changed. True when
+         * panels were built, which the model must then take in.
+         */
+        public bool Fairing(float sides, int count, float[] heights, float[] radii)
+        {
+            if (_fairingModel == null || count < 2 || !(sides >= 1)) return false;
+            string key = FairingLook.KeyOf(sides, count, heights, radii);
+            if (key == _fairingKey) return false;
+            DropPanels();
+            _fairingKey = key;
+            var host = (ModuleProceduralFairing)Module.Prefab;
+            var sections = new List<ProceduralFairings.FairingXSection>(count);
+            for (int i = 0; i < count; i++) sections.Add(new ProceduralFairings.FairingXSection { h = heights[i], r = radii[i] });
+            sections[count - 1].isLast = true;
+            var looks = FairingMaterials(host, _fairingVariant, _fairingVariants);
+            float was = host.nArcs;
+            try
+            {
+                host.nArcs = sides;
+                var panels = ProceduralFairings.FairingPanel.SetupPanelArray(Mathf.RoundToInt(sides), looks[0], looks[1], sections, host, host.capRadius);
+                int perRing = Mathf.RoundToInt(sides);
+                for (int i = 0; i < panels.Count; i++)
+                {
+                    var panel = panels[i];
+                    panel.Spawn(_fairingModel);
+                    panel.BuildMesh(true, i < perRing ? null : panels[i - perRing]);
+                    panel.CleanUp();
+                    if (panel.go == null) continue;
+                    var r = panel.go.GetComponent<MeshRenderer>();
+                    /* Spawn gives each panel a copy of its material; they share the one kept here instead. */
+                    if (r != null)
+                    {
+                        var copy = r.sharedMaterial;
+                        r.sharedMaterial = panel.isCap ? looks[1] : looks[0];
+                        if (copy != null && copy != looks[0] && copy != looks[1]) UnityEngine.Object.Destroy(copy);
+                        r.enabled = false;
+                    }
+                    panel.go.layer = _fairingModel.gameObject.layer;
+                    _panels.Add(panel.go);
+                    _caps.Add(panel.isCap);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!s_warned) Debug.LogWarning($"[Kerbcast][PICTURE] a fairing of a stand-in could not be built: {ex}");
+                s_warned = true;
+                DropPanels();
+                _fairingKey = key;
+                return true;
+            }
+            finally { host.nArcs = was; }
+            StandPanels();
+            return true;
+        }
+
+        /* The variant chosen on the part, by its index on the part's ModulePartVariants; -1 for none. Whether the panels changed. */
+        public bool DressFairing(int variant, ModulePartVariants variants)
+        {
+            if (_fairingModel == null || variant == _fairingVariant) return false;
+            _fairingVariant = variant;
+            _fairingVariants = variants;
+            var looks = FairingMaterials((ModuleProceduralFairing)Module.Prefab, variant, variants);
+            for (int i = 0; i < _panels.Count; i++)
+            {
+                var r = _panels[i] != null ? _panels[i].GetComponent<MeshRenderer>() : null;
+                if (r != null) r.sharedMaterial = _caps[i] ? looks[1] : looks[0];
+            }
+            return _panels.Count > 0;
+        }
+
+        /* The panels built for the shape last shown. */
+        public List<GameObject> Panels => _panels;
+
+        /* Hidden at once, since Destroy waits for the end of the frame, and their meshes with them, which nothing else holds. */
+        public void DropPanels()
+        {
+            if (_panels == null) return;
+            foreach (var go in _panels)
+            {
+                if (go == null) continue;
+                go.SetActive(false);
+                var mf = go.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null) UnityEngine.Object.Destroy(mf.sharedMesh);
+                UnityEngine.Object.Destroy(go);
+            }
+            _panels.Clear();
+            _caps.Clear();
+            _fairingKey = null;
+        }
+
+        private void StandPanels()
+        {
+            bool standing = !float.IsNaN(_shown) && FairingLook.IsStanding(_shown);
+            foreach (var go in _panels) if (go != null && go.activeSelf != standing) go.SetActive(standing);
+        }
+
+        /*
+         * The shell's and the nose cap's materials as the module makes them in
+         * flight from its textures, with a variant's textures and shader on the
+         * shell as ApplyVariantToPanel puts them. One pair for each part type
+         * and variant, shared by every stand-in.
+         */
+        private static Material[] FairingMaterials(ModuleProceduralFairing host, int variant, ModulePartVariants variants = null)
+        {
+            var chosen = variants?.variantList != null && variant >= 0 && variant < variants.variantList.Count ? variants.variantList[variant] : null;
+            string key = (host.part != null && host.part.partInfo != null ? host.part.partInfo.name : host.TextureURL) + "|" + (chosen != null ? chosen.Name : "");
+            if (s_fairingMaterials.TryGetValue(key, out var known) && known[0] != null && known[1] != null) return known;
+            var shell = new Material(Resources.Load("Procedural/FairingsFlightMat") as Material);
+            var cap = new Material(shell);
+            Dress(shell, host.TextureURL, host.TextureNormalURL);
+            Dress(cap, host.CapTextureURL, host.CapTextureNormalURL);
+            if (chosen != null)
+            {
+                string texture = chosen.GetExtraInfoValue("FairingsTextureURL"), normals = chosen.GetExtraInfoValue("FairingsNormalURL");
+                string shader = chosen.GetExtraInfoValue("shaderName");
+                if (string.IsNullOrEmpty(texture)) { texture = host.TextureURL; normals = host.TextureNormalURL; }
+                var found = Shader.Find(string.IsNullOrEmpty(shader) ? "KSP/Bumped Specular Opaque (Cutoff)" : shader);
+                if (found != null) shell.shader = found;
+                shell.mainTexture = GameDatabase.Instance.GetTexture(texture, false);
+                shell.SetTexture("_BumpMap", GameDatabase.Instance.GetTexture(normals, false));
+                chosen.UpdateMaterialFromExtraInfo(shell);
+            }
+            return s_fairingMaterials[key] = new[] { shell, cap };
+        }
+
+        private static void Dress(Material m, string texture, string normals)
+        {
+            if (string.IsNullOrEmpty(texture)) return;
+            m.mainTexture = GameDatabase.Instance.GetTexture(texture, false);
+            if (!string.IsNullOrEmpty(normals))
+            {
+                m.SetTexture("_BumpMap", GameDatabase.Instance.GetTexture(normals, true));
+                var bumped = Shader.Find("KSP/Bumped Specular Opaque (Cutoff)");
+                if (bumped != null) m.shader = bumped;
+            }
+            else
+            {
+                var plain = Shader.Find("KSP/Specular Opaque (Cutoff)");
+                if (plain != null) m.shader = plain;
+            }
+        }
+
         public bool Moves => _moving != null;
 
         /* Stands the moving half or surface as the record has it. Whether anything changed. */
@@ -985,9 +1196,10 @@ namespace Kerbcast
             }
             if (_shrouds != null && !float.IsNaN(_shown) && !ShroudLook.IsShown(_shown)) HideShroud();
             if (_structure != null && !float.IsNaN(_shown)) _structure.SetActive(StructureLook.IsShown(_shown));
+            if (_fairingModel != null) StandPanels();
         }
 
-        public bool Settles => _suspended != null || _moving != null || _shrouds != null || _structure != null;
+        public bool Settles => _suspended != null || _moving != null || _shrouds != null || _structure != null || _fairingModel != null;
 
         private static bool IsOpen(float position) => position >= 1 - PartStateHistory.Tolerance && position <= 1;
 
@@ -1068,6 +1280,11 @@ namespace Kerbcast
                 if (Module.Kind == PartStateKind.Light)
                 {
                     Glow();
+                    return true;
+                }
+                if (Module.Kind == PartStateKind.Fairing)
+                {
+                    StandPanels();
                     return true;
                 }
                 if (Module.Kind == PartStateKind.Structure)
