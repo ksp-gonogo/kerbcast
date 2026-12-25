@@ -113,17 +113,17 @@ namespace Kerbcast.Api
          */
         CameraView View(uint flightId);
 
-        /** <summary>Slews a part camera's field of view, clamped to its range. False for an unknown camera, one without zoom, or a command feed, which zooms itself.</summary> */
+        /** <summary>Slews a part camera's field of view, clamped to its range. False for an unknown camera, a kept one (see <see cref="KeptCameras"/>), one without zoom, or a command feed, which zooms itself.</summary> */
         bool SetFov(uint flightId, double fov);
 
-        /** <summary>Slews a part camera's pan, clamped to its range. False for an unknown camera, a command feed, or one without pan.</summary> */
+        /** <summary>Slews a part camera's pan, clamped to its range. False for an unknown camera, a kept one (see <see cref="KeptCameras"/>), a command feed, or one without pan.</summary> */
         bool SetPan(uint flightId, double yaw, double pitch);
 
         /**
          * <summary>
          * Points a part camera at <paramref name="target"/>, relative to its craft's centre of mass in
-         * KSP's world axes (the frame of <see cref="CameraView.Position"/>). False for an unknown camera
-         * or a command feed.
+         * KSP's world axes (the frame of <see cref="CameraView.Position"/>). False for an unknown camera,
+         * a kept one (see <see cref="KeptCameras"/>) or a command feed.
          * </summary>
          */
         bool AimAt(uint flightId, Vec3d target);
@@ -131,7 +131,7 @@ namespace Kerbcast.Api
         /**
          * <summary>
          * Sets a part camera's auto-track at once; every browser sees it. Only cameras that both pan and
-         * zoom track. False otherwise, for an unknown camera or a command feed.
+         * zoom track. False otherwise, for an unknown camera, a kept one (see <see cref="KeptCameras"/>) or a command feed.
          * </summary>
          */
         bool SetTrackMode(uint flightId, TrackMode mode);

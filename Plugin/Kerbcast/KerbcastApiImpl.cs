@@ -563,12 +563,12 @@ namespace Kerbcast
 
         internal static bool SetFovCore(uint flightId, float fov)
         {
-            var c = Find(flightId); if (c == null) return false; c.SetFov(fov); return true;
+            var c = Find(flightId); if (c == null || c.IsKept) return false; c.SetFov(fov); return true;
         }
 
         internal static bool SetPanCore(uint flightId, float yaw, float pitch)
         {
-            var c = Find(flightId); if (c == null) return false; c.SetPanTarget(yaw, pitch); return true;
+            var c = Find(flightId); if (c == null || c.IsKept) return false; c.SetPanTarget(yaw, pitch); return true;
         }
 
         /* `target` is relative to the camera's craft's centre of mass (kOS's
