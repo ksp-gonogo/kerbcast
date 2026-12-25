@@ -357,7 +357,9 @@ namespace Kerbcast.Api
          * other instant not before the present reads as None. So does one near a body whose ground is still being built,
          * which only starts once a viewer
          * watches the camera with a clock set: its first frames can be black with
-         * <see cref="UndrawnReason.NearTerrain"/> for some seconds. Check <see cref="KerbcastApi.Supports"/> with <see cref="ApiFeature.ShownTime"/> first.
+         * <see cref="UndrawnReason.NearTerrain"/> for some seconds. Once the camera has drawn an instant, ground still
+         * being built for a later one, up to 5 s of game time later and with no restart between, sends that last picture
+         * again under its own stamp instead of black; a pause holds it for as long as it lasts. Check <see cref="KerbcastApi.Supports"/> with <see cref="ApiFeature.ShownTime"/> first.
          * For a kerbal camera, where <see cref="ApiFeature.CrewStill"/> is supported: None when its kerbal sat in a seat
          * then and a portrait can be shown, otherwise <see cref="UndrawnReason.NotSeated"/>,
          * <see cref="UndrawnReason.NoStill"/>, <see cref="UndrawnReason.NoRecord"/> or

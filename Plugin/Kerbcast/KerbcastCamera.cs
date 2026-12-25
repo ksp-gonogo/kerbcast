@@ -203,6 +203,7 @@ namespace Kerbcast
 
         private void ClearCapture()
         {
+            _holdable = false;
             var prev = RenderTexture.active;
             RenderTexture.active = _capture.CaptureRt;
             GL.Clear(true, true, Color.black);
@@ -912,6 +913,7 @@ namespace Kerbcast
             // it drains safely at its captured dimensions (_pendingW/_pendingH/
             // _pendingScratch) — nothing is orphaned, and there's no realloc.
             _capture.BuildTargets(width, height);
+            _holdable = false;
             RenderWidth = width;
             RenderHeight = height;
 
@@ -2228,10 +2230,12 @@ namespace Kerbcast
                 case ShownStep.Draw:
                     var undrawn = UndrawnReason.Unknown;
                     bool published = false;
+                    bool held = false;
                     try
                     {
                         undrawn = BeginPast(shown.Ut);
                         if (undrawn == UndrawnReason.None) published = RenderFrame(shown);
+                        else if (undrawn == UndrawnReason.NearTerrain) held = HoldForGround(shown);
                     }
                     catch (Exception ex)
                     {
@@ -2239,7 +2243,7 @@ namespace Kerbcast
                     }
                     finally { EndPast(); }
                     undrawn = PastFailures.Undrawn(undrawn, published);
-                    if (undrawn != UndrawnReason.None) PublishUndrawn(shown, undrawn);
+                    if (undrawn != UndrawnReason.None && !held) PublishUndrawn(shown, undrawn);
                     return;
             }
 
@@ -2497,6 +2501,7 @@ namespace Kerbcast
                 _capture.Publish(captureTsMs, _captureBlit, meta);
                 published = true;
                 NoteSent(shown);
+                Drew(past, shown, meta);
             }
             catch (Exception ex)
             {

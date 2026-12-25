@@ -39,6 +39,17 @@ namespace Kerbcast
         /* The body's sphere, left out while its real ground covers all of it a lens this low can see; null otherwise. */
         private Renderer _coveredSphere;
 
+        /* Game seconds a recorded picture may stand in for later instants while their ground is built. A pause holds it as long as it lasts, since no time passes. */
+        private const double HoldForGroundS = 5;
+        /* The last recorded picture, still in the capture target, with what it was sent with; false once anything else has been drawn there. */
+        private bool _holdable;
+        private FrameMeta _heldMeta;
+        private double _heldUt = double.NaN;
+        private uint _heldRestarts;
+        private bool _holding;
+        /* Why the ground was last not ready, for the log. */
+        private string _groundWhy;
+
         /* Draws ground with a recorded instant's craft; null for none. Its owner disposes it. */
         internal IPastGround PastGround { get; set; }
 
@@ -215,16 +226,57 @@ namespace Kerbcast
                 + $"body={Picture.LensBody.bodyName} heightM={shown} sunElevDeg={sunElev}");
         }
 
+        /*
+         * A frame went out. A recorded one stays in the capture target, so it
+         * can be sent again while the ground for the instants after it is built.
+         */
+        private void Drew(bool past, in ShownFrame shown, in FrameMeta meta)
+        {
+            _holdable = past;
+            if (!past) return;
+            _heldMeta = meta;
+            _heldUt = shown.Ut;
+            _heldRestarts = shown.Restarts;
+            if (_holding) Debug.Log($"[Kerbcast][PICTURE] cam={FlightId} event=ground-ready shownUt={shown.Ut.ToString("F2", CultureInfo.InvariantCulture)}");
+            _holding = false;
+        }
+
+        /*
+         * Sends the last recorded picture again, under its own stamp, while
+         * the ground `shown` needs is still being built, rather than black.
+         * Only within HoldForGroundS of game time after it and in the same
+         * run, so a picture never stands in for long. False when it cannot.
+         */
+        private bool HoldForGround(in ShownFrame shown)
+        {
+            if (!_holdable || shown.Restarts != _heldRestarts || !(shown.Ut >= _heldUt) || shown.Ut - _heldUt > HoldForGroundS) return false;
+            if (!_holding)
+                Debug.Log($"[Kerbcast][PICTURE] cam={FlightId} event=held-for-ground shownUt={shown.Ut.ToString("F2", CultureInfo.InvariantCulture)} "
+                    + $"heldUt={_heldUt.ToString("F2", CultureInfo.InvariantCulture)} why={_groundWhy ?? "unknown"} paused={(Time.timeScale == 0f ? "yes" : "no")}");
+            _holding = true;
+            _capture.Publish(KerbcastCore.FrameClockMs, _captureBlit, _heldMeta);
+            return true;
+        }
+
         /* Whether the ground the placed instant needs can be drawn, with the buildings on it. The sphere under it cannot stand in: real ground can be kilometres above it. */
         private bool GroundReady()
         {
             _coveredSphere = null;
             if (!Picture.NeedsGround) return true;
             var body = Picture.LensBody;
-            if (PastGround == null || body.bodyTransform == null) return false;
+            if (PastGround == null || body.bodyTransform == null)
+            {
+                _groundWhy = GroundRefused ? "refused" : "none";
+                return false;
+            }
             _groundLens = PicturePass.InBody(body, Picture.LensPoint - new DVec3(body.position.x, body.position.y, body.position.z));
-            if (PastGround.Ready(body, _groundLens) != null) return false;
-            if (KerbcastCore.Instance?.PastSites?.Settled(body) == false) return false;
+            _groundWhy = PastGround.Ready(body, _groundLens);
+            if (_groundWhy != null) return false;
+            if (KerbcastCore.Instance?.PastSites?.Settled(body) == false)
+            {
+                _groundWhy = "sites";
+                return false;
+            }
             var fader = body.scaledBody != null ? body.scaledBody.GetComponent<ScaledSpaceFader>() : null;
             if (fader != null && Picture.PastAltitudeM <= SphereFrom(fader)) _coveredSphere = body.scaledBody.GetComponent<Renderer>();
             return true;
