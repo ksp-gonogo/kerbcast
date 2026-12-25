@@ -76,6 +76,13 @@ namespace Kerbcast
             if (!_followers.TryGetValue(cam.FlightId, out var f)) _followers[cam.FlightId] = f = new Follower();
             f.WatchedAt = realNow;
             bool ended = !double.IsNaN(cam.PartEndUt);
+            /*
+             * Shown past its part's end, the camera draws nothing and stands
+             * nowhere. Leading a ground then would aim it at the start of the
+             * path instead, so cameras still drawing at the end would find it
+             * gone and start another for the same place.
+             */
+            if (ended && shown >= cam.PartEndUt) return null;
             double end = ended ? Math.Min(now, cam.PartEndUt) : now;
             bool here = cam.TryGroundLens(shown, now, out var body, out var lens);
             bool read = f.Path.Due(shown, end, ended, epoch) || (here && body != f.On);
