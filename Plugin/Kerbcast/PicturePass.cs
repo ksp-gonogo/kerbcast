@@ -294,6 +294,8 @@ namespace Kerbcast
         /* Whether this frame shows a recorded instant (PlacePast). */
         internal bool ShowsPast => _lens.Past && _lensFrame == Time.frameCount;
         internal uint OwnPid => ShowsPast ? _own.Pid : 0;
+        /* The instant the past lens shows, NaN while it shows none. */
+        internal double LensUt => ShowsPast ? _lens.Ut : double.NaN;
         internal double PastAltitudeM => _pastAltitude;
         /* Whether the recorded instant placed needs its body's real ground drawn round the lens (PastLens.Ground). */
         internal bool NeedsGround => ShowsPast && _pastGround;

@@ -117,6 +117,7 @@ namespace Kerbcast
                 uint pid = _candidates[i];
                 if (!_pass.TryPast(pid, out var seen, out _))
                 {
+                    if (past) SaySkipped(pid, seen, "unplaced", double.NaN, double.NaN);
                     /* Only a solve from a real lens counts against a lingering craft. */
                     if (!past && _pass.TryLens(out _)) hider.Lingering.Missed(pid, hider.SceneDrawn);
                     unplaced++;
@@ -143,6 +144,7 @@ namespace Kerbcast
                 }
                 if (radiusPx < PictureCull.CutoffPx || PictureCull.OutOfView(_view, seen.World, size))
                 {
+                    if (past) SaySkipped(pid, seen, radiusPx < PictureCull.CutoffPx ? "tooSmall" : "outOfView", d, radiusPx);
                     offView++;
                     continue;
                 }
@@ -183,6 +185,22 @@ namespace Kerbcast
             }
             StandInCost.Prepared(t1 - t0, Stopwatch.GetTimestamp() - t1, _candidates.Count - fromHidden, culled, _drawn.Count, unplaced, offView, unseen);
             return !past || ownModel;
+        }
+
+        private const float SkipLogEveryS = 20f;
+        private static readonly Dictionary<uint, float> s_skipSaidAt = new Dictionary<uint, float>();
+
+        /* Why a past picture leaves out a craft the record has, at most every SkipLogEveryS for each craft over all cameras. */
+        private void SaySkipped(uint pid, in PastPicture seen, string why, double distanceM, double radiusPx)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (s_skipSaidAt.TryGetValue(pid, out float at) && now - at < SkipLogEveryS) return;
+            s_skipSaidAt[pid] = now;
+            var inv = CultureInfo.InvariantCulture;
+            var d = seen.World - _view.Eye;
+            Debug.Log($"[Kerbcast][PICTURE] event=stand-in-skipped craft={pid} drawnAs={seen.Pid} why={why} status={seen.Status} own={_pass.OwnPid} "
+                + $"lensUt={_pass.LensUt.ToString("F2", inv)} seenUt={seen.Ut.ToString("F2", inv)} distM={distanceM.ToString("F1", inv)} "
+                + $"aheadM={DVec3.Dot(d, _view.Forward).ToString("F1", inv)} sizeM={seen.SizeM.ToString("F1", inv)} radiusPx={radiusPx.ToString("F1", inv)}");
         }
 
         /* Switches this frame's stand-ins on, in the scene, or on `layer` round the lens as origin. */
