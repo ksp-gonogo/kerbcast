@@ -22,6 +22,8 @@ namespace Kerbcast
         Throttle,
         Structure,
         Light,
+        Servo,
+        Surface,
     }
 
     /* One module of a part type whose state is recorded, with what it takes to show that state on a copy of the part's model. */
@@ -55,14 +57,18 @@ namespace Kerbcast
      * ModuleWheelSuspension, where it holds a leg's foot or a wheel against
      * the ground; ModuleStructuralNode, a fairing base's truss and caps shown
      * or hidden (StructureLook); ModuleLight, its lamp on or off with its
-     * colour and the turn of its head (LightLook); and ModuleJettison, an engine's shroud or a service
+     * colour and the turn of its head (LightLook); BaseServo (robotic hinges,
+     * rotors and pistons), where its moving half stands; ModuleControlSurface
+     * and ModuleAeroSurface (airbrakes), how the surface is turned while its
+     * craft is loaded; and ModuleJettison, an engine's shroud or a service
      * module's panels on or off (ShroudLook); LaunchClamp, its tower stretched
      * to the ground and its arm held or let go (ClampLook); and
      * FXModuleAnimateThrottle where it runs a clip along its own lagging
      * state, which is how an engine's nozzle glows with heat. A panel's turn towards the Sun
      * and a canopy's into the airflow are worked out rather than recorded
      * (PanelTurn, ChuteLook.TryAirflow).
-     * Not covered: wheel steering, a foot's tilt to the ground, robotics, a
+     * Not covered: wheel steering, a foot's tilt to the ground, a rotor's spin
+     * between readings, a control surface or airbrake of a craft out of the scene, a
      * kerbal's own parachute, parachute modules of other mods, fairings,
      * control surfaces, and a lamp's blinking and fading.
      *
@@ -130,6 +136,10 @@ namespace Kerbcast
                     return string.IsNullOrEmpty(l.lightName) ? null : new PartStateModule { Kind = PartStateKind.Light };
                 case ModuleStructuralNode n:
                     return string.IsNullOrEmpty(n.rootObject) ? null : new PartStateModule { Kind = PartStateKind.Structure };
+                case Expansions.Serenity.BaseServo sv:
+                    return string.IsNullOrEmpty(sv.servoTransformName) ? null : new PartStateModule { Kind = PartStateKind.Servo };
+                case ModuleControlSurface cs:
+                    return string.IsNullOrEmpty(cs.transformName) ? null : new PartStateModule { Kind = PartStateKind.Surface };
                 case LaunchClamp c:
                     return Animated(PartStateKind.Clamp, animations, c.anim_decouple_name, c.trf_animationRoot_name)
                         ?? new PartStateModule { Kind = PartStateKind.Clamp };
@@ -243,7 +253,29 @@ namespace Kerbcast
                 case PartStateKind.Clamp:
                     if (live is LaunchClamp lc) ObserveClamp(ring, craft, part, m, lc, jump, ut);
                     return;
+                case PartStateKind.Servo:
+                    if (!(live is Expansions.Serenity.BaseServo sv) || sv.part == null) return;
+                    /* The moving half as the module finds it; a rotor turns too far between readings to be drawn along the way. */
+                    var moving = sv.part.FindModelTransform(sv.servoTransformName);
+                    if (moving != null) ObserveMoving(ring, craft, part, m.Index, moving.localPosition, moving.localRotation, jump || sv is Expansions.Serenity.ModuleRoboticServoRotor, ut);
+                    return;
+                case PartStateKind.Surface:
+                    if (!(live is ModuleControlSurface cs) || cs.part == null) return;
+                    var surface = cs.part.FindModelTransform(cs.transformName);
+                    if (surface != null) ObserveMoving(ring, craft, part, m.Index, surface.localPosition, surface.localRotation, jump, ut);
+                    return;
             }
+        }
+
+        private static void ObserveMoving(LightHistory ring, uint craft, uint part, byte module, Vector3 at, Quaternion turn, bool jump, double ut)
+        {
+            ClampLook.Recorded(turn.x, turn.y, turn.z, turn.w, out float x, out float y, out float z);
+            ring.ObservePartState(craft, part, module, StateChannel.MovingX, at.x, jump, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.MovingY, at.y, jump, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.MovingZ, at.z, jump, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.MovingTurnX, x, jump, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.MovingTurnY, y, jump, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.MovingTurnZ, z, jump, ut);
         }
 
         /*
@@ -389,6 +421,10 @@ namespace Kerbcast
                 if (TryLamp(m, p, out bool on, out var colour, out float turn, out float pitch))
                     ObserveLamp(ring, craft, p.persistentId, m.Index, on, colour.r, colour.g, colour.b, turn, pitch, ut);
             }
+            else if (m.Kind == PartStateKind.Servo)
+            {
+                if (TryServo(m, p, out var at, out var turn)) ObserveMoving(ring, craft, p.persistentId, m.Index, at, turn, true, ut);
+            }
             else if (TryLook(m, p, out float value)) ring.ObservePartState(craft, p.persistentId, m.Index, StateChannel.Look, value, true, ut);
         }
 
@@ -407,6 +443,19 @@ namespace Kerbcast
             colour = new Color(r, g, b);
             turn = Number(node, "rotationAngle", prefab.rotationAngle);
             pitch = Number(node, "pitchAngle", prefab.pitchAngle);
+            return true;
+        }
+
+        /* Where a saved robotic part's moving half stood, as the module saves it from its transform. False when the save does not say. */
+        public static bool TryServo(PartStateModule m, ProtoPartSnapshot part, out Vector3 at, out Quaternion turn)
+        {
+            at = default;
+            turn = Quaternion.identity;
+            var node = m.Kind == PartStateKind.Servo ? Values(m, part) : null;
+            if (node == null || !SavedVector.TryParse(node.GetValue("servoTransformPosition"), out float px, out float py, out float pz)) return false;
+            if (!ClampLook.TryParseTurn(node.GetValue("servoTransformRotation"), out float x, out float y, out float z, out float w)) return false;
+            at = new Vector3(px, py, pz);
+            turn = new Quaternion(x, y, z, w);
             return true;
         }
 
@@ -587,6 +636,11 @@ namespace Kerbcast
         private readonly List<GameObject> _hid = new List<GameObject>();
         /* A structural node's mesh, as the part finds it by name. */
         private readonly GameObject _structure;
+        /* A robotic part's moving half or a control surface, and where it was last put. */
+        private readonly Transform _moving;
+        private Vector3 _movingAt;
+        private Quaternion _movingTurn;
+        private bool _movingSet;
         /* A lamp's lights as the prefab sets them up, its lens and flare, and the head a player turns, as ModuleLight finds them. */
         private readonly List<Lamp> _lamps;
         private readonly Renderer _lens, _flare;
@@ -673,6 +727,18 @@ namespace Kerbcast
                 var space = model.parent != null ? model.parent : model;
                 if (_girder != null && _foot != null && _girderTop != null)
                     _unstretched = Vector3.Distance(space.InverseTransformPoint(_foot.position), space.InverseTransformPoint(_girder.position));
+                return;
+            }
+            string movingName = module.Prefab is Expansions.Serenity.BaseServo sv ? sv.servoTransformName
+                : module.Prefab is ModuleControlSurface cs ? cs.transformName : null;
+            if (movingName != null)
+            {
+                foreach (var t in model.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name != movingName) continue;
+                    _moving = t;
+                    break;
+                }
                 return;
             }
             if (module.Prefab is ModuleWheels.ModuleWheelSuspension s)
@@ -894,15 +960,34 @@ namespace Kerbcast
             return true;
         }
 
-        /* Puts the suspended part back after a clip of the same part has moved it, and hides a hidden shroud or structure again after a variant has shown it. */
+        public bool Moves => _moving != null;
+
+        /* Stands the moving half or surface as the record has it. Whether anything changed. */
+        public bool Move(Vector3 at, Quaternion turn)
+        {
+            if (_moving == null || (_movingSet && at == _movingAt && turn == _movingTurn)) return false;
+            _movingAt = at;
+            _movingTurn = turn;
+            _movingSet = true;
+            _moving.localPosition = at;
+            _moving.localRotation = turn;
+            return true;
+        }
+
+        /* Puts the suspended part and a moving half or surface back after a clip of the same part has moved them, and hides a hidden shroud or structure again after a variant has shown it. */
         public void Settle()
         {
             if (_placed && _suspended != null) _suspended.localPosition = _place;
+            if (_movingSet && _moving != null)
+            {
+                _moving.localPosition = _movingAt;
+                _moving.localRotation = _movingTurn;
+            }
             if (_shrouds != null && !float.IsNaN(_shown) && !ShroudLook.IsShown(_shown)) HideShroud();
             if (_structure != null && !float.IsNaN(_shown)) _structure.SetActive(StructureLook.IsShown(_shown));
         }
 
-        public bool Settles => _suspended != null || _shrouds != null || _structure != null;
+        public bool Settles => _suspended != null || _moving != null || _shrouds != null || _structure != null;
 
         private static bool IsOpen(float position) => position >= 1 - PartStateHistory.Tolerance && position <= 1;
 

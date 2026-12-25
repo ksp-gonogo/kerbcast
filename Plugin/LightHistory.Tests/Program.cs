@@ -1933,6 +1933,39 @@ PartRecord[] Parts(uint first, int count)
         "and all of it comes back from a save");
 }
 
+/* A robotic hinge's moving half is kept where it stood, turned between readings as it swung, and a save brings it back. */
+{
+    /* Swung from -60 to +60 degrees about x between 10 and 20, read four times a second. */
+    var r0 = new DVec3(700000, 0, 0); var v0 = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(7, State(0, Kerbin, r0, v0), true, true);
+    h.SetComposition(7, 0, Parts(70, 1), 0, 0, 0);
+    double Angle(double ut) => ut < 10 ? -60 : ut > 20 ? 60 : -60 + 12 * (ut - 10);
+    for (int i = 0; i <= 160; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        double half = Angle(ut) * Math.PI / 360;
+        ClampLook.Recorded((float)Math.Sin(half), 0f, 0f, (float)Math.Cos(half), out float x, out float y, out float z);
+        h.ObservePartState(7, 70, 3, StateChannel.MovingX, 0f, false, ut);
+        h.ObservePartState(7, 70, 3, StateChannel.MovingY, 0f, false, ut);
+        h.ObservePartState(7, 70, 3, StateChannel.MovingZ, 0f, false, ut);
+        h.ObservePartState(7, 70, 3, StateChannel.MovingTurnX, x, false, ut);
+        h.ObservePartState(7, 70, 3, StateChannel.MovingTurnY, y, false, ut);
+        h.ObservePartState(7, 70, 3, StateChannel.MovingTurnZ, z, false, ut);
+    }
+    double Degrees(LightHistory ring, double ut)
+    {
+        if (!ring.TryPartStateAt(70, 3, StateChannel.MovingTurnX, ut, out float x) || !ring.TryPartStateAt(70, 3, StateChannel.MovingTurnY, ut, out float y)
+            || !ring.TryPartStateAt(70, 3, StateChannel.MovingTurnZ, ut, out float z) || !ClampLook.TryTurn(ref x, ref y, ref z, out float w)) return double.NaN;
+        return 2 * Math.Atan2(x, w) * 180 / Math.PI;
+    }
+    Check(Math.Abs(Degrees(h, 5) + 60) < 0.5 && Math.Abs(Degrees(h, 30) - 60) < 0.5, "a hinge reads its angle before and after it swings, a negative turn included");
+    Check(Math.Abs(Degrees(h, 15.1) - Angle(15.1)) < 0.5, "and its angle along the swing, within half a degree");
+    var again = NewRing();
+    Check(again.Load(h.Save(45, 1 << 20, out _), 45, out _) && again.LoadNote == null && Math.Abs(Degrees(again, 15.1) - Angle(15.1)) < 0.5,
+        "and comes back from a save");
+}
+
 /* A launch clamp stands its tower on the ground: the stretch and the turn the game gave it are kept, and its arm is held until it lets go. */
 {
     Check(ClampLook.ScaleOf(12.5f, 2.5f) == 5f && ClampLook.ScaleOf(3f, 0f) == 1f && ClampLook.ScaleOf(3f, -1f) == 1f

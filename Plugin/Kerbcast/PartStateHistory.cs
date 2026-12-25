@@ -35,6 +35,14 @@ namespace Kerbcast
         /* How far a player turned a lamp's head about its two axes, in degrees (ModuleLight.rotationAngle and pitchAngle). */
         LightTurn = 16,
         LightPitch = 17,
+        /* Where a robotic part's moving half or a control surface stands in its parent's axes, one channel per axis. */
+        MovingX = 18,
+        MovingY = 19,
+        MovingZ = 20,
+        /* How it is turned in its parent's axes: the x, y and z of its rotation, whose w is never negative (ClampLook.Recorded). */
+        MovingTurnX = 21,
+        MovingTurnY = 22,
+        MovingTurnZ = 23,
     }
 
     [System.Flags]
@@ -129,10 +137,14 @@ namespace Kerbcast
 
         private static bool IsPlace(StateChannel channel) =>
             (channel >= StateChannel.SuspensionX && channel <= StateChannel.SuspensionZ) || channel == StateChannel.ClampHeight
-            || channel == StateChannel.LightTurn || channel == StateChannel.LightPitch;
+            || channel == StateChannel.LightTurn || channel == StateChannel.LightPitch
+            || (channel >= StateChannel.MovingX && channel <= StateChannel.MovingTurnZ);
+
+        /* A rotation's parts are no lengths: a hundredth of one would be a degree. */
+        private static bool IsTurn(StateChannel channel) => channel >= StateChannel.MovingTurnX && channel <= StateChannel.MovingTurnZ;
 
         private static float ToleranceOf(StateChannel channel) =>
-            channel == StateChannel.EnginePower ? PowerTolerance : IsPlace(channel) ? PlaceTolerance : Tolerance;
+            channel == StateChannel.EnginePower ? PowerTolerance : IsTurn(channel) ? Tolerance : IsPlace(channel) ? PlaceTolerance : Tolerance;
 
         /*
          * A module's state at `ut`, narrowing `from` and `until` to the

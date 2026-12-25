@@ -124,6 +124,12 @@ namespace Kerbcast
                     _statesFrom = Math.Max(_statesFrom, from);
                     continue;
                 }
+                if (pose.Moves)
+                {
+                    if (TryServo(states, pose, ut, ref from, out var at, out var turn)) changed |= pose.Move(at, turn);
+                    _statesFrom = Math.Max(_statesFrom, from);
+                    continue;
+                }
                 if (pose.Stretches)
                 {
                     if (TryStretch(states, pose, ut, ref from, out float height, out var turn)) changed |= pose.Stretch(height, turn);
@@ -332,6 +338,23 @@ namespace Kerbcast
                 && states.TryRead(pose.Part, m, StateChannel.SuspensionZ, ut, out at.z, ref from, ref _statesUntil);
         }
 
+        private bool TryServo(PartStateHistory states, PartPose pose, double ut, ref double from, out Vector3 at, out Quaternion turn)
+        {
+            at = default;
+            turn = Quaternion.identity;
+            float x = 0, y = 0, z = 0;
+            byte m = pose.Module.Index;
+            if (!states.TryRead(pose.Part, m, StateChannel.MovingX, ut, out at.x, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.MovingY, ut, out at.y, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.MovingZ, ut, out at.z, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.MovingTurnX, ut, out x, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.MovingTurnY, ut, out y, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.MovingTurnZ, ut, out z, ref from, ref _statesUntil)
+                || !ClampLook.TryTurn(ref x, ref y, ref z, out float w)) return false;
+            turn = new Quaternion(x, y, z, w);
+            return true;
+        }
+
         private bool TryStretch(PartStateHistory states, PartPose pose, double ut, ref double from, out float height, out Quaternion turn)
         {
             turn = Quaternion.identity;
@@ -409,6 +432,7 @@ namespace Kerbcast
                 {
                     var pose = _poses[at];
                     if (pose.Suspends) { if (PartStates.TryPlace(pose.Module, pps, out var place)) changed |= pose.Place(place); }
+                    else if (pose.Moves) { if (PartStates.TryServo(pose.Module, pps, out var servoAt, out var servoTurn)) changed |= pose.Move(servoAt, servoTurn); }
                     else
                     {
                         if (pose.Stretches && PartStates.TryStretch(pose.Module, pps, out float height, out var turn)) changed |= pose.Stretch(height, turn);
