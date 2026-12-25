@@ -32,6 +32,7 @@ HistoryState State(double ut, int body, DVec3 r, DVec3 v) => new HistoryState
 };
 
 double G(DVec3 lens, DVec3 p, double ut, double t, double c) => ut + (lens - p).Magnitude / c - t;
+double PictureBoundaryM(double c) => c * CommandCameraMath.BoundaryLightTimeS;
 
 /* How near the latest root a drawn instant must be, in seconds. */
 const double LatestS = 1e-3;
@@ -126,6 +127,36 @@ bool IsLatest<T>(ref T path, DVec3 lens, double tt, double c, double k, double t
         Check(st == PastStatus.Found && g <= 0 && Math.Abs(tr - expect) < 1e-3 && line.N <= 80,
             $"at {vel} m/s with c=3 and a 2300 m/s bound, the root in {line.N} reads (g {g:E1})");
     }
+}
+
+/* ---- craft inside the boundary ---- */
+{
+    /* Two craft 21 m apart in low Mun orbit and one 10 km ahead, at a scaled light speed whose boundary is 7.5 km. */
+    const double c = 449689;
+    double r0 = 222000, vc = Math.Sqrt(MuMun / r0), t = 10;
+    var tree = new Tree { KerbinAt = new DVec3(1.36e10, 0, 0), KerbinVel = new DVec3(0, 9285, 0), MunAt = new DVec3(1.2e7, 0, 0) };
+    var ring = NewRing(c);
+    ring.Record(LightHistory.CraftKey(1), State(0, Mun, new DVec3(r0, 0, 0), new DVec3(0, vc, 0)), HistoryReason.Start);
+    ring.Record(LightHistory.CraftKey(2), State(0, Mun, new DVec3(r0, 0, 21), new DVec3(0, vc, 0)), HistoryReason.Start);
+    ring.Record(LightHistory.CraftKey(3), State(0, Mun, new DVec3(r0, 10000, 0), new DVec3(0, vc, 0)), HistoryReason.Start);
+    ring.TryStateAt(1u, t, out var lensState);
+    ring.TryStateAt(2u, t, out var nowB);
+    double nearM = PictureBoundaryM(c);
+
+    var light = PastInstant.Craft(ring, 2, t, Mun, lensState.Position, c, ref tree);
+    var near = PastInstant.Craft(ring, 2, t, Mun, lensState.Position, c, ref tree, nearM: nearM);
+    Check(light.Found && !light.Near && light.Ut < t && near.Found && near.Near && near.Ut == t
+        && (near.State.Position - nowB.Position).Magnitude < 1e-9 && (near.About - nowB.Position).Magnitude < 1e-9,
+        $"a craft 21 m off is seen at the lens's own instant inside the boundary, {(t - light.Ut) * 1e6:F0} us earlier without it");
+    var ahead = PastInstant.Craft(ring, 3, t, Mun, lensState.Position, c, ref tree, nearM: nearM);
+    Check(ahead.Found && !ahead.Near && ahead.Ut < t, "a craft 10 km off, beyond the boundary, is still seen at its light time");
+
+    var sights = new LensSights { NearM = nearM };
+    sights.Cover(t, 0);
+    var shared = sights.See(ring, 2, t, Mun, lensState.Position, c, ref tree);
+    sights.NearM = double.NaN;
+    var unshared = sights.See(ring, 2, t, Mun, lensState.Position, c, ref tree);
+    Check(shared.Near && shared.Ut == t && !unshared.Near && unshared.Ut < t, "a lens's sights carry the boundary and solve again when it changes");
 }
 
 /* ---- through the ring ---- */

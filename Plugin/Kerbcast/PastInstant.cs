@@ -50,6 +50,8 @@ namespace Kerbcast
            craft's position about it at Ut. */
         public int Frame;
         public DVec3 About;
+        /* Seen at the lens's own instant, as a craft inside the boundary (Craft's nearM). */
+        public bool Near;
 
         public bool Found => Status == PastStatus.Found;
     }
@@ -406,11 +408,17 @@ namespace Kerbcast
          * them, so the instant is solved as though it arrived spreadM / c
          * earlier: never early for any of them, and older by that over
          * 1 - v/c for a craft moving at v in the frame.
+         *
+         * A craft whose every part is within `nearM` of the lens at t is seen
+         * at t itself, as a live picture draws a craft inside the boundary
+         * (PictureBoundary), so it stands still when the picture turns live.
          */
         public static PastSight Craft<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double c,
-            ref TB tree, double notBefore = double.NegativeInfinity, int heldFrame = -1, double spreadM = 0) where TB : IBodyTree
+            ref TB tree, double notBefore = double.NegativeInfinity, int heldFrame = -1, double spreadM = 0, double nearM = double.NaN)
+            where TB : IBodyTree
         {
             var spin = ring.SpinOf(lensBody);
+            if (nearM > 0 && Near(ring, pid, t, lensBody, lensOffset, nearM, ref tree, spin, out var near)) return near;
             /* Zero spread leaves `arrive` exactly t. */
             double arrive = t - spreadM / c;
             var sight = new PastSight { Status = PastStatus.Unseen, Ut = double.NaN, Frame = -1 };
@@ -457,6 +465,23 @@ namespace Kerbcast
                 track = ring.EarlierLife(track);
             }
             return sight;
+        }
+
+        /* Craft `pid` at t itself when it is about the lens's body and all of it within `nearM` of the lens. */
+        private static bool Near<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double nearM, ref TB tree,
+            in BodySpin spin, out PastSight sight) where TB : IBodyTree
+        {
+            sight = default;
+            var track = ring.TrackFor(pid, t);
+            if (track == null || !track.HasEntries || !(t >= Math.Max(track.StartUt, ring.FloorUt)) || t > track.EndUt) return false;
+            if (!ring.TryStateAt(track, t, out var state) || state.Body != lensBody) return false;
+            var parts = ring.CompositionAt(track, t);
+            double size = parts != null ? parts.SizeM : track.MaxSizeM;
+            if (!((state.Position - lensOffset).Magnitude + size <= nearM)) return false;
+            var path = new RingPath<TB> { Ring = ring, Track = track, Tree = tree, Frame = lensBody, Spin = spin, T = t };
+            if (!path.TryAt(t, out var at)) return false;
+            sight = new PastSight { Status = PastStatus.Found, Ut = t, State = path.Last, Track = track, Frame = lensBody, About = at, Near = true };
+            return true;
         }
 
         /*

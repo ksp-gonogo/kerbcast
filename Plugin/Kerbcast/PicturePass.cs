@@ -1491,6 +1491,7 @@ namespace Kerbcast
             var lensOffset = toWorld.Conjugate.Rotate(lens.Point - ToD(lens.Body.position));
             var sights = s_lenses.For(lens.Key, lens.Now);
             sights.Cover(lens.Ut, lens.Spread);
+            sights.NearM = lens.Past ? PictureBoundary.BoundaryM(c.Value) : double.NaN;
             long solves = sights.Solves;
             LensSight sight;
             if (ring.BodiesOffKepler > 0)
@@ -1530,9 +1531,10 @@ namespace Kerbcast
                 else
                 {
                     var spin = ring.SpinOf(lens.Body.flightGlobalsIndex);
-                    /* A body whose spin is drawn turned back (the lens's own or one above it) carries the craft on it only as far as it is drawn. */
+                    /* A body whose spin is drawn turned back (the lens's own or one above it) carries the craft on it only as far as it is drawn;
+                       a craft seen at the lens's own instant stays where the lens's own craft is drawn from. */
                     double drawnAt = lens.Ut;
-                    if (plan != null && !KeepsPresent(seen.Body, lens) && plan.TrySpin(index, out double spinBack)) drawnAt += spinBack;
+                    if (!sight.Near && plan != null && !KeepsPresent(seen.Body, lens) && plan.TrySpin(index, out double spinBack)) drawnAt += spinBack;
                     seen.World = ToD(seen.Body.position) + back.Rotate(PastInstant.AboutDrawnBody(sight.State, drawnAt, spin));
                     seen.About = seen.Body;
                     q = (back * PastInstant.AttitudeAboutDrawnBody(sight.State, drawnAt, spin)).Normalized;

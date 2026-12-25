@@ -20,6 +20,8 @@ namespace Kerbcast
            craft's position about it at Ut. */
         public int Frame;
         public DVec3 About;
+        /* Seen at the lens's own instant (PastInstant.Craft's nearM), and drawn where the lens's own craft is drawn from. */
+        public bool Near;
 
         public bool Found => Status == PastStatus.Found;
     }
@@ -43,6 +45,7 @@ namespace Kerbcast
             public double T = double.NaN;
             public DVec3 Lens;
             public double Spread;
+            public double Near;
             public double C;
             public int LensBody;
             public long Generation;
@@ -56,6 +59,9 @@ namespace Kerbcast
         private int _keep = MinKeep;
         private double _coverT = double.NaN;
         private double _spreadNow, _spreadBefore;
+
+        /* Metres from the lens within which a craft is seen at the lens's own instant; NaN for none. */
+        public double NearM { get; set; } = double.NaN;
 
         /* Metres from the solve point within which every camera that asked this frame or the one before sits. */
         public double SpreadM => Math.Max(_spreadNow, _spreadBefore);
@@ -91,7 +97,7 @@ namespace Kerbcast
                 if (_seen.Count >= _keep) MakeRoom(t);
                 _seen[pid] = seen = new Seen();
             }
-            if (seen.T == t && seen.Generation == ring.Generation && seen.Spread == SpreadM && seen.C == c && seen.LensBody == lensBody
+            if (seen.T == t && seen.Generation == ring.Generation && seen.Spread == SpreadM && seen.Near.Equals(NearM) && seen.C == c && seen.LensBody == lensBody
                 && seen.Lens.X == lensOffset.X && seen.Lens.Y == lensOffset.Y && seen.Lens.Z == lensOffset.Z)
             {
                 Shared++;
@@ -101,12 +107,17 @@ namespace Kerbcast
             seen.T = t;
             seen.Lens = lensOffset;
             seen.Spread = SpreadM;
+            seen.Near = NearM;
             seen.C = c;
             seen.LensBody = lensBody;
             seen.Generation = ring.Generation;
             double notBefore = seen.Hold.NotBefore(t, ring.Generation, c, lensBody);
-            var sight = PastInstant.Craft(ring, pid, t, lensBody, lensOffset, c, ref tree, notBefore, seen.Hold.Frame, SpreadM);
-            seen.Sight = new LensSight { Status = sight.Status, Pid = pid, Ut = sight.Ut, State = sight.State, Track = sight.Track, Frame = sight.Frame, About = sight.About };
+            var sight = PastInstant.Craft(ring, pid, t, lensBody, lensOffset, c, ref tree, notBefore, seen.Hold.Frame, SpreadM, NearM);
+            seen.Sight = new LensSight
+            {
+                Status = sight.Status, Pid = pid, Ut = sight.Ut, State = sight.State, Track = sight.Track, Frame = sight.Frame, About = sight.About,
+                Near = sight.Near,
+            };
             if (!sight.Found)
             {
                 seen.Hold.Reset();
