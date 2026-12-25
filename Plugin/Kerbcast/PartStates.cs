@@ -636,7 +636,7 @@ namespace Kerbcast
             {
                 _lamps = new List<Lamp>();
                 foreach (var light in model.GetComponentsInChildren<Light>(true))
-                    if (light.transform.name == l.lightName) _lamps.Add(new Lamp(light));
+                    if (light.transform.name == l.lightName) _lamps.Add(new Lamp(light, l.part != null && l.part.partInfo != null ? l.part.partInfo.name : "?"));
                 _lens = !string.IsNullOrEmpty(l.lightMeshRendererName) ? NamedRenderer(model, l.lightMeshRendererName) : null;
                 if (_lens == null)
                     foreach (var r in model.GetComponentsInChildren<Renderer>(true))
@@ -722,18 +722,21 @@ namespace Kerbcast
         {
             public readonly Transform At;
             private readonly LightType _type;
-            private readonly float _range, _spotAngle, _intensity;
+            private readonly float _range, _spotAngle, _builtIntensity;
+            private readonly string _part;
+            private float _saidAt = float.NegativeInfinity;
             private readonly LightShadows _shadows;
             private readonly LightRenderMode _mode;
             private Light _made;
 
-            public Lamp(Light from)
+            public Lamp(Light from, string part)
             {
                 At = from.transform;
+                _part = part;
                 _type = from.type;
                 _range = from.range;
                 _spotAngle = from.spotAngle;
-                _intensity = from.intensity;
+                _builtIntensity = from.intensity;
                 _shadows = from.shadows;
                 _mode = from.renderMode;
             }
@@ -749,7 +752,7 @@ namespace Kerbcast
                     _made.enabled = false;
                     _made.type = _type;
                     _made.spotAngle = _spotAngle;
-                    _made.intensity = _intensity;
+                    _made.intensity = LightLook.Intensity;
                     _made.shadows = _shadows;
                     _made.renderMode = _mode;
                     PastLamps.Add(_made);
@@ -761,6 +764,19 @@ namespace Kerbcast
                     _made.cullingMask = 1 << layer;
                 }
                 _made.enabled = on;
+                if (on) Say(layer, scale);
+            }
+
+            /* At most every 20 s of real time per lamp, what a picture of an earlier moment lights with. */
+            private void Say(int layer, float scale)
+            {
+                float now = Time.realtimeSinceStartup;
+                if (now - _saidAt < 20f) return;
+                _saidAt = now;
+                var c = _made.color;
+                Debug.Log($"[Kerbcast][PICTURE] event=lamp-lit part={_part} light={At.name} type={_made.type} intensity={_made.intensity:F2} built={_builtIntensity:F2} "
+                    + $"range={_made.range:F2} scale={scale:F3} spot={_made.spotAngle:F0} mode={_made.renderMode} shadows={_made.shadows} layer={layer} "
+                    + $"colour={c.r:F2},{c.g:F2},{c.b:F2} active={At.gameObject.activeInHierarchy} pixelLights={QualitySettings.pixelLightCount}");
             }
         }
 

@@ -10,6 +10,9 @@ namespace Kerbcast
         public const float Off = 0f;
         public const float On = 1f;
 
+        /* How bright a lit lamp shines: ModuleLight drives each light to 1 once it has come up, whatever its model was built with. */
+        public const float Intensity = 1f;
+
         /* The colour a lamp starts with when the save gives none (ModuleLight.defaultColor). */
         public const float DefaultChannel = 0.875f;
 
