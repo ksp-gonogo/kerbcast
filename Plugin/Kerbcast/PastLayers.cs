@@ -239,8 +239,8 @@ namespace Kerbcast
             for (int i = 0; i < lights.Length; i++)
             {
                 var l = lights[i];
-                /* One switched off lights nothing. */
-                if (l == null || l == s_sun || !l.enabled) continue;
+                /* One switched off lights nothing, and a stand-in's lamp is the past's own. */
+                if (l == null || l == s_sun || !l.enabled || PastLamps.Owns(l)) continue;
                 int mask = l.cullingMask;
                 _lights.Hold(l, mask, mask & ~layer);
             }

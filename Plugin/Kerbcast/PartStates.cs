@@ -21,6 +21,7 @@ namespace Kerbcast
         Clamp,
         Throttle,
         Structure,
+        Light,
     }
 
     /* One module of a part type whose state is recorded, with what it takes to show that state on a copy of the part's model. */
@@ -53,7 +54,8 @@ namespace Kerbcast
      * ModuleParachute, stowed, opening, open or cut (ChuteLook);
      * ModuleWheelSuspension, where it holds a leg's foot or a wheel against
      * the ground; ModuleStructuralNode, a fairing base's truss and caps shown
-     * or hidden (StructureLook); and ModuleJettison, an engine's shroud or a service
+     * or hidden (StructureLook); ModuleLight, its lamp on or off with its
+     * colour and the turn of its head (LightLook); and ModuleJettison, an engine's shroud or a service
      * module's panels on or off (ShroudLook); LaunchClamp, its tower stretched
      * to the ground and its arm held or let go (ClampLook); and
      * FXModuleAnimateThrottle where it runs a clip along its own lagging
@@ -61,8 +63,8 @@ namespace Kerbcast
      * and a canopy's into the airflow are worked out rather than recorded
      * (PanelTurn, ChuteLook.TryAirflow).
      * Not covered: wheel steering, a foot's tilt to the ground, robotics, a
-     * kerbal's own parachute, parachute modules of other mods, fairings and
-     * control surfaces.
+     * kerbal's own parachute, parachute modules of other mods, fairings,
+     * control surfaces, and a lamp's blinking and fading.
      *
      * The game's animation classes are reached by name: they live in an
      * assembly this project does not otherwise need to build.
@@ -124,6 +126,8 @@ namespace Kerbcast
                     return Chute(animations, c);
                 case ModuleJettison j:
                     return string.IsNullOrEmpty(j.jettisonName) ? null : new PartStateModule { Kind = PartStateKind.Shroud };
+                case ModuleLight l:
+                    return string.IsNullOrEmpty(l.lightName) ? null : new PartStateModule { Kind = PartStateKind.Light };
                 case ModuleStructuralNode n:
                     return string.IsNullOrEmpty(n.rootObject) ? null : new PartStateModule { Kind = PartStateKind.Structure };
                 case LaunchClamp c:
@@ -225,6 +229,10 @@ namespace Kerbcast
                 case PartStateKind.Structure:
                     if (live is ModuleStructuralNode n) ring.ObservePartState(craft, part, m.Index, StateChannel.Look, Structure(n), true, ut);
                     return;
+                case PartStateKind.Light:
+                    if (live is ModuleLight lamp)
+                        ObserveLamp(ring, craft, part, m.Index, lamp.isOn, lamp.lightR, lamp.lightG, lamp.lightB, lamp.rotationAngle, lamp.pitchAngle, ut);
+                    return;
                 case PartStateKind.Suspension:
                     /* The module keeps the place itself while the craft is in physics, and holds it on rails. */
                     if (live is ModuleWheels.ModuleWheelSuspension s && s.suspensionPos != Unset) ObservePlace(ring, craft, part, m.Index, s.suspensionPos, jump, ut);
@@ -282,6 +290,19 @@ namespace Kerbcast
             var bottom = j.part != null ? j.part.FindAttachNode(j.bottomNodeName) : null;
             return ShroudLook.Of(j.isJettisoned, j.shroudHideOverride, j.ignoreNodes, bottom != null && bottom.attachedPart != null);
         }
+
+        private static void ObserveLamp(LightHistory ring, uint craft, uint part, byte module, bool on, float r, float g, float b, float turn, float pitch, double ut)
+        {
+            LightLook.Colour(ref r, ref g, ref b);
+            ring.ObservePartState(craft, part, module, StateChannel.Look, LightLook.Of(on), true, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.LightR, r, true, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.LightG, g, true, ut);
+            ring.ObservePartState(craft, part, module, StateChannel.LightB, b, true, ut);
+            if (Finite(turn)) ring.ObservePartState(craft, part, module, StateChannel.LightTurn, turn, true, ut);
+            if (Finite(pitch)) ring.ObservePartState(craft, part, module, StateChannel.LightPitch, pitch, true, ut);
+        }
+
+        private static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
         /* As the module last set its mesh, which it does only at the start and on a decouple outside the editor. */
         private static float Structure(ModuleStructuralNode n)
@@ -363,8 +384,34 @@ namespace Kerbcast
                 if (TryLook(m, p, out float look)) ring.ObservePartState(craft, p.persistentId, m.Index, StateChannel.Look, look, true, ut);
                 if (TryStretch(m, p, out float height, out var turn)) ObserveStretch(ring, craft, p.persistentId, m.Index, height, turn, ut);
             }
+            else if (m.Kind == PartStateKind.Light)
+            {
+                if (TryLamp(m, p, out bool on, out var colour, out float turn, out float pitch))
+                    ObserveLamp(ring, craft, p.persistentId, m.Index, on, colour.r, colour.g, colour.b, turn, pitch, ut);
+            }
             else if (TryLook(m, p, out float value)) ring.ObservePartState(craft, p.persistentId, m.Index, StateChannel.Look, value, true, ut);
         }
+
+        /* A saved lamp: on or off, its colour and its head's turn, each the module's default where the save leaves it out. False when the save has no such module. */
+        public static bool TryLamp(PartStateModule m, ProtoPartSnapshot part, out bool on, out Color colour, out float turn, out float pitch)
+        {
+            on = false;
+            colour = default;
+            turn = pitch = 0f;
+            var node = m.Kind == PartStateKind.Light ? Values(m, part) : null;
+            if (node == null) return false;
+            var prefab = (ModuleLight)m.Prefab;
+            on = Flag(node, "isOn");
+            float r = Number(node, "lightR", prefab.lightR), g = Number(node, "lightG", prefab.lightG), b = Number(node, "lightB", prefab.lightB);
+            LightLook.Colour(ref r, ref g, ref b);
+            colour = new Color(r, g, b);
+            turn = Number(node, "rotationAngle", prefab.rotationAngle);
+            pitch = Number(node, "pitchAngle", prefab.pitchAngle);
+            return true;
+        }
+
+        private static float Number(ConfigNode node, string key, float otherwise) =>
+            float.TryParse(node.GetValue(key), NumberStyles.Float, CultureInfo.InvariantCulture, out float v) && Finite(v) ? v : otherwise;
 
         /* A saved part's look, or false when the save does not say. */
         public static bool TryLook(PartStateModule m, ProtoPartSnapshot part, out float value)
@@ -540,6 +587,15 @@ namespace Kerbcast
         private readonly List<GameObject> _hid = new List<GameObject>();
         /* A structural node's mesh, as the part finds it by name. */
         private readonly GameObject _structure;
+        /* A lamp's lights as the prefab sets them up, its lens and flare, and the head a player turns, as ModuleLight finds them. */
+        private readonly List<Lamp> _lamps;
+        private readonly Renderer _lens, _flare;
+        private readonly Transform _head, _headTurn, _headPitch;
+        private readonly string _turnAxis, _pitchAxis;
+        private Color _colour = new Color(LightLook.DefaultChannel, LightLook.DefaultChannel, LightLook.DefaultChannel);
+        private bool _lampsOn;
+        private static readonly int EmissiveColorId = Shader.PropertyToID("_EmissiveColor");
+        private static readonly int TintColorId = Shader.PropertyToID("_TintColor");
         /* A launch clamp's girder, the top it turns about and its foot, the girder's unstretched length and the stretch last put on it. */
         private readonly Transform _girder, _girderTop, _foot;
         private readonly float _unstretched;
@@ -574,6 +630,33 @@ namespace Kerbcast
                 foreach (var name in j.jettisonName.Split(','))
                     foreach (var t in model.GetComponentsInChildren<Transform>(true))
                         if (t.name == name.Trim()) _shrouds.Add(t.gameObject);
+                return;
+            }
+            if (module.Prefab is ModuleLight l)
+            {
+                _lamps = new List<Lamp>();
+                foreach (var light in model.GetComponentsInChildren<Light>(true))
+                    if (light.transform.name == l.lightName) _lamps.Add(new Lamp(light));
+                _lens = !string.IsNullOrEmpty(l.lightMeshRendererName) ? NamedRenderer(model, l.lightMeshRendererName) : null;
+                if (_lens == null)
+                    foreach (var r in model.GetComponentsInChildren<Renderer>(true))
+                        if (r is MeshRenderer || r is SkinnedMeshRenderer) { _lens = r; break; }
+                _flare = NamedRenderer(model, l.flareRendererName);
+                if (_flare == null)
+                {
+                    int fx = LayerMask.NameToLayer("TransparentFX");
+                    foreach (var t in model.GetComponentsInChildren<Transform>(true))
+                        if (t.gameObject.layer == fx && t.GetComponent<MeshRenderer>() != null) { _flare = t.GetComponent<MeshRenderer>(); break; }
+                }
+                _head = Named(model, l.movementTransformName);
+                if (l.movementRotateTransformName == l.movementPitchTransformName) _head = Named(model, l.movementRotateTransformName);
+                if (_head == null)
+                {
+                    _headTurn = Named(model, l.movementRotateTransformName);
+                    _headPitch = Named(model, l.movementPitchTransformName);
+                }
+                _turnAxis = l.rotateAxisName;
+                _pitchAxis = l.pitchAxisName;
                 return;
             }
             if (module.Prefab is ModuleStructuralNode n)
@@ -625,6 +708,118 @@ namespace Kerbcast
         }
 
         public bool FollowsSun => _pivot != null;
+
+        public bool Shines => _lamps != null;
+
+        private static Renderer NamedRenderer(Transform model, string name)
+        {
+            var t = Named(model, name);
+            return t != null ? t.GetComponent<MeshRenderer>() : null;
+        }
+
+        /* One of a lamp's lights as the prefab has it; the stand-in's own is made once its copy has been stripped. */
+        private sealed class Lamp
+        {
+            public readonly Transform At;
+            private readonly LightType _type;
+            private readonly float _range, _spotAngle, _intensity;
+            private readonly LightShadows _shadows;
+            private readonly LightRenderMode _mode;
+            private Light _made;
+
+            public Lamp(Light from)
+            {
+                At = from.transform;
+                _type = from.type;
+                _range = from.range;
+                _spotAngle = from.spotAngle;
+                _intensity = from.intensity;
+                _shadows = from.shadows;
+                _mode = from.renderMode;
+            }
+
+            /* Lights only `layer`, at `scale` of its reach for a model shrunk by as much. */
+            public void Set(bool on, Color colour, int layer, float scale)
+            {
+                if (At == null) return;
+                if (_made == null)
+                {
+                    if (!on) return;
+                    _made = At.gameObject.AddComponent<Light>();
+                    _made.enabled = false;
+                    _made.type = _type;
+                    _made.spotAngle = _spotAngle;
+                    _made.intensity = _intensity;
+                    _made.shadows = _shadows;
+                    _made.renderMode = _mode;
+                    PastLamps.Add(_made);
+                }
+                if (on)
+                {
+                    _made.color = colour;
+                    _made.range = _range * scale;
+                    _made.cullingMask = 1 << layer;
+                }
+                _made.enabled = on;
+            }
+        }
+
+        /*
+         * The lamp's lights on or off for one past render on `layer`, with
+         * the model shrunk to `scale`. Off when the picture is not on a
+         * layer of its own, so the present's scene is never lit by it.
+         */
+        public void Light(bool on, int layer, float scale)
+        {
+            if (_lamps == null) return;
+            bool lit = on && layer >= 0 && !float.IsNaN(_shown) && LightLook.IsOn(_shown);
+            if (!lit && !_lampsOn) return;
+            _lampsOn = lit;
+            for (int i = 0; i < _lamps.Count; i++) _lamps[i].Set(lit, _colour, layer, scale);
+        }
+
+        /* The lamp's colour and its head's turn as recorded. Whether anything changed. */
+        public bool Shine(Color colour, float turn, float pitch)
+        {
+            if (_lamps == null) return false;
+            bool changed = colour != _colour;
+            _colour = colour;
+            if (changed) Glow();
+            LightLook.Axis(_turnAxis, turn, out float tx, out float ty, out float tz);
+            LightLook.Axis(_pitchAxis, pitch, out float px, out float py, out float pz);
+            var turned = Quaternion.Euler(tx, ty, tz);
+            var pitched = Quaternion.Euler(px, py, pz);
+            if (_head != null) changed |= Turn(_head, turned * pitched);
+            if (_headTurn != null) changed |= Turn(_headTurn, turned);
+            if (_headPitch != null) changed |= Turn(_headPitch, pitched);
+            return changed;
+        }
+
+        private static bool Turn(Transform t, Quaternion to)
+        {
+            if (t.localRotation == to) return false;
+            t.localRotation = to;
+            return true;
+        }
+
+        /* The lens glows in the lamp's colour while it is on, and its flare shows, as ModuleLight sets them once it has come up. */
+        private void Glow()
+        {
+            bool on = !float.IsNaN(_shown) && LightLook.IsOn(_shown);
+            if (s_block == null) s_block = new MaterialPropertyBlock();
+            if (_lens != null && _lens.sharedMaterial != null && _lens.sharedMaterial.HasProperty(EmissiveColorId))
+            {
+                _lens.GetPropertyBlock(s_block);
+                s_block.SetColor(EmissiveColorId, on ? _colour : Color.black);
+                _lens.SetPropertyBlock(s_block);
+            }
+            if (_flare != null && _flare.sharedMaterial != null && _flare.sharedMaterial.HasProperty(TintColorId))
+            {
+                _flare.GetPropertyBlock(s_block);
+                s_block.SetColor(TintColorId, on ? Color.white : Color.black);
+                _flare.SetPropertyBlock(s_block);
+            }
+        }
 
         public bool Stretches => _unstretched > 0;
 
@@ -767,6 +962,11 @@ namespace Kerbcast
                 if (Module.Kind == PartStateKind.Shroud)
                 {
                     ShowShroud(value);
+                    return true;
+                }
+                if (Module.Kind == PartStateKind.Light)
+                {
+                    Glow();
                     return true;
                 }
                 if (Module.Kind == PartStateKind.Structure)

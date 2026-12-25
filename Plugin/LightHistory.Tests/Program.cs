@@ -1895,6 +1895,44 @@ PartRecord[] Parts(uint first, int count)
     Check(StructureLook.IsShown(StructureLook.Of(true)) && !StructureLook.IsShown(StructureLook.Of(false)), "its recorded look reads back the same");
 }
 
+/* A lamp is kept as on or off, with its colour and the turn of its head, and a save brings back each as it was. */
+{
+    Check(LightLook.IsOn(LightLook.Of(true)) && !LightLook.IsOn(LightLook.Of(false)), "on and off read back the same");
+    float r = 0, g = 0, b = 0;
+    LightLook.Colour(ref r, ref g, ref b);
+    Check(r == LightLook.DefaultChannel && g == r && b == r, "a lamp set to black lights in the default colour");
+    r = 1.5f; g = float.NaN; b = 0.25f;
+    LightLook.Colour(ref r, ref g, ref b);
+    Check(r == 1f && g == LightLook.DefaultChannel && b == 0.25f, "a channel past 1 is 1, and one that cannot be read is the default");
+    LightLook.Axis("Z", 30f, out float x, out float y, out float z);
+    Check(x == 0 && y == 0 && z == 30f, "a head turns about the axis its name gives");
+    LightLook.Axis("y-", 20f, out x, out y, out z);
+    Check(x == 0 && y == -20f && z == 0, "and the other way with a minus after it, whatever the letter's case");
+    LightLook.Axis("", 20f, out x, out y, out z);
+    Check(x == 0 && y == 0 && z == 0, "and not at all without one");
+
+    /* Switched on at 10 and off at 40, its colour changed to red at 20. */
+    var r0 = new DVec3(700000, 0, 0); var v0 = new DVec3(0, 2246, 0);
+    var h = NewRing();
+    h.Sample(7, State(0, Kerbin, r0, v0), true, true);
+    h.SetComposition(7, 0, Parts(70, 1), 0, 0, 0);
+    for (int i = 0; i <= 200; i++)
+    {
+        double ut = 0.1 + i * 0.25;
+        h.ObservePartState(7, 70, 2, StateChannel.Look, LightLook.Of(ut >= 10 && ut < 40), true, ut);
+        h.ObservePartState(7, 70, 2, StateChannel.LightG, ut < 20 ? 0.875f : 0f, true, ut);
+        h.ObservePartState(7, 70, 2, StateChannel.LightTurn, 45f, true, ut);
+    }
+    bool Lit(LightHistory ring, double ut) => ring.TryPartStateAt(70, 2, StateChannel.Look, ut, out float look) && LightLook.IsOn(look);
+    float Green(LightHistory ring, double ut) => ring.TryPartStateAt(70, 2, StateChannel.LightG, ut, out float v) ? v : -1f;
+    Check(!Lit(h, 5) && Lit(h, 15) && Lit(h, 39.8) && !Lit(h, 40.2), "on from the switch to the switch off");
+    Check(Green(h, 15) == 0.875f && Green(h, 25) == 0f, "in the colour it had at each instant");
+    Check(h.TryPartStateAt(70, 2, StateChannel.LightTurn, 30, out float turn) && turn == 45f, "with its head turned past 1 degree kept as it is");
+    var again = NewRing();
+    Check(again.Load(h.Save(50, 1 << 20, out _), 50, out _) && again.LoadNote == null && Lit(again, 15) && !Lit(again, 45) && Green(again, 25) == 0f,
+        "and all of it comes back from a save");
+}
+
 /* A launch clamp stands its tower on the ground: the stretch and the turn the game gave it are kept, and its arm is held until it lets go. */
 {
     Check(ClampLook.ScaleOf(12.5f, 2.5f) == 5f && ClampLook.ScaleOf(3f, 0f) == 1f && ClampLook.ScaleOf(3f, -1f) == 1f

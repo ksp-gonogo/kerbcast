@@ -27,6 +27,9 @@ namespace Kerbcast
         private bool _show;
         /* What the parts can look like, and the stretch of the history shown now. */
         private readonly List<PartPose> _poses = new List<PartPose>();
+        /* Whether any part carries a lamp, and the layer the model was last moved to, -1 while it stands on its own. */
+        private bool _shines;
+        private int _layer = -1;
         private PartStateHistory _states;
         private int _statesVersion;
         private double _statesFrom, _statesUntil;
@@ -130,6 +133,13 @@ namespace Kerbcast
                 if (!states.TryRead(pose.Part, pose.Module.Index, StateChannel.Look, ut, out float value, ref from, ref _statesUntil)) continue;
                 _statesFrom = Math.Max(_statesFrom, from);
                 changed |= pose.Show(value);
+                if (pose.Shines)
+                {
+                    changed |= pose.Shine(new Color(Read(states, pose, StateChannel.LightR, ut, LightLook.DefaultChannel),
+                            Read(states, pose, StateChannel.LightG, ut, LightLook.DefaultChannel), Read(states, pose, StateChannel.LightB, ut, LightLook.DefaultChannel)),
+                        Read(states, pose, StateChannel.LightTurn, ut, 0f), Read(states, pose, StateChannel.LightPitch, ut, 0f));
+                    continue;
+                }
                 if (pose.FollowsSun) pose.NoteOpen(states, value, from);
                 if (pose.Module.Kind != PartStateKind.Chute) continue;
                 from = double.NegativeInfinity;
@@ -304,6 +314,15 @@ namespace Kerbcast
             return $"{c.r.ToString("F3", inv)},{c.g.ToString("F3", inv)},{c.b.ToString("F3", inv)},{c.a.ToString("F3", inv)}";
         }
 
+        /* One of a pose's channels at `ut`, or `otherwise` when it has none, narrowing the span the shown states hold for. */
+        private float Read(PartStateHistory states, PartPose pose, StateChannel channel, double ut, float otherwise)
+        {
+            double from = double.NegativeInfinity;
+            if (!states.TryRead(pose.Part, pose.Module.Index, channel, ut, out float value, ref from, ref _statesUntil)) return otherwise;
+            _statesFrom = Math.Max(_statesFrom, from);
+            return value;
+        }
+
         private bool TryPlace(PartStateHistory states, PartPose pose, double ut, ref double from, out Vector3 at)
         {
             at = default;
@@ -394,6 +413,11 @@ namespace Kerbcast
                     {
                         if (pose.Stretches && PartStates.TryStretch(pose.Module, pps, out float height, out var turn)) changed |= pose.Stretch(height, turn);
                         if (PartStates.TryLook(pose.Module, pps, out float value)) changed |= pose.Show(value);
+                        if (pose.Shines && PartStates.TryLamp(pose.Module, pps, out bool on, out var colour, out float headTurn, out float headPitch))
+                        {
+                            changed |= pose.Show(LightLook.Of(on));
+                            changed |= pose.Shine(colour, headTurn, headPitch);
+                        }
                     }
                 }
                 from = at;
@@ -476,6 +500,7 @@ namespace Kerbcast
             int before = _poses.Count;
             PartStates.AddPoses(info, pid, clone, _poses);
             if (_poses.Count > before) _posedNodes.Add(node);
+            for (int i = before; i < _poses.Count; i++) _shines |= _poses[i].Shines;
             Strip(clone);
             return node;
         }
@@ -555,6 +580,16 @@ namespace Kerbcast
             bool v = on && _show && subpixelPass == SubpixelMode;
             for (int i = 0; i < _renderers.Count; i++)
                 if (_renderers[i] != null) _renderers[i].enabled = v;
+            Light(v);
+        }
+
+        /* The craft's own lamps, lighting only the layer the model was moved to, and only while it is shown there. */
+        private void Light(bool on)
+        {
+            if (!_shines) return;
+            float scale = _root != null ? _root.transform.lossyScale.x : 1f;
+            for (int i = 0; i < _poses.Count; i++)
+                if (_poses[i].Shines) _poses[i].Light(on && _layer >= 0, _layer, scale);
         }
 
         /*
@@ -565,6 +600,7 @@ namespace Kerbcast
         internal void MoveTo(int layer)
         {
             MoveBack();
+            _layer = layer;
             for (int i = 0; i < _renderers.Count; i++)
             {
                 var r = _renderers[i];
@@ -577,6 +613,8 @@ namespace Kerbcast
 
         internal void MoveBack()
         {
+            if (_layer >= 0) Light(false);
+            _layer = -1;
             for (int i = _moved.Count - 1; i >= 0; i--)
             {
                 var m = _moved[i];

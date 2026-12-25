@@ -28,6 +28,13 @@ namespace Kerbcast
         SkinHeat = 11,
         /* How hot a part runs against what it can take, from 0 to 1, while the game rims it as overheating, and 0 while it does not (HeatEdge), under module 0. */
         HeatEdge = 12,
+        /* A lamp's colour, one channel each from 0 to 1 (ModuleLight.lightR, lightG and lightB); its Look is on or off (LightLook). */
+        LightR = 13,
+        LightG = 14,
+        LightB = 15,
+        /* How far a player turned a lamp's head about its two axes, in degrees (ModuleLight.rotationAngle and pitchAngle). */
+        LightTurn = 16,
+        LightPitch = 17,
     }
 
     [System.Flags]
@@ -121,7 +128,8 @@ namespace Kerbcast
         private static bool Apart(float value) => value > 1 || value < 0;
 
         private static bool IsPlace(StateChannel channel) =>
-            (channel >= StateChannel.SuspensionX && channel <= StateChannel.SuspensionZ) || channel == StateChannel.ClampHeight;
+            (channel >= StateChannel.SuspensionX && channel <= StateChannel.SuspensionZ) || channel == StateChannel.ClampHeight
+            || channel == StateChannel.LightTurn || channel == StateChannel.LightPitch;
 
         private static float ToleranceOf(StateChannel channel) =>
             channel == StateChannel.EnginePower ? PowerTolerance : IsPlace(channel) ? PlaceTolerance : Tolerance;
