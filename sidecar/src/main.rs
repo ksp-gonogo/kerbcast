@@ -917,6 +917,16 @@ async fn encode_next_frame(
         );
     }
 
+    let shown = &frame.capture.shown;
+    let withheld = shown.undrawn_reason.as_deref() == Some("withheld");
+    if cam.note_frame_run(withheld, shown.restart_counter) {
+        info!(
+            flight_id = cam.flight_id,
+            restart = shown.restart_counter,
+            "picture run started: keyframe requested"
+        );
+    }
+
     let capture_time = CaptureTime {
         game_clock_ms: frame.capture_ts_ms,
         picked_up: now,

@@ -829,6 +829,8 @@ pub struct CameraState {
     /// The site key on the last frame read from a command camera's ring, to
     /// notice a camera network's cut.
     frame_site: std::sync::Mutex<Option<String>>,
+    /// Where the frames read from the ring stand between runs of pictures.
+    frame_run: std::sync::Mutex<FrameRun>,
     /// Station identity for a command camera. Static for the
     /// camera's life (the station does not move).
     pub command_centre: Option<CommandCentreInfo>,
@@ -1223,6 +1225,18 @@ impl CameraState {
             *last = Some(key.to_string());
         }
         cut
+    }
+
+    /// Notes whether a frame is withheld and its restart counter; true when
+    /// it starts a run (`FrameRun`), and then every tier owes a keyframe.
+    pub fn note_frame_run(&self, withheld: bool, restart: u32) -> bool {
+        let starts = self.frame_run.lock().unwrap().note(withheld, restart);
+        if starts {
+            for tier in self.tiers() {
+                tier.keyframe_gate.lock().unwrap().request_run_start();
+            }
+        }
+        starts
     }
 
     /// Current published auto-track mode (lock-free read of the atomic mirror).
@@ -1673,12 +1687,24 @@ pub const MIN_KEYFRAME_GAP: Duration = Duration::from_millis(1000);
 #[derive(Debug, Default)]
 pub struct KeyframeGate {
     wanted: bool,
+    /// The request is for the start of a run (see `FrameRun`).
+    run: bool,
     last: Option<Instant>,
+    /// When a run start last skipped the gap.
+    last_run: Option<Instant>,
 }
 
 impl KeyframeGate {
     pub fn request(&mut self) {
         self.wanted = true;
+    }
+
+    /// A keyframe for the start of a run, which skips a gap begun by any
+    /// other keyframe. Run starts come from the game, not from viewers, but
+    /// one that comes too soon after the last still waits out the gap.
+    pub fn request_run_start(&mut self) {
+        self.wanted = true;
+        self.run = true;
     }
 
     pub fn pending(&self) -> bool {
@@ -1691,17 +1717,51 @@ impl KeyframeGate {
         let gap_open = self
             .last
             .is_none_or(|last| now.saturating_duration_since(last) >= MIN_KEYFRAME_GAP);
-        if !self.wanted || !gap_open {
+        let run_open = self.run
+            && self
+                .last_run
+                .is_none_or(|last| now.saturating_duration_since(last) >= MIN_KEYFRAME_GAP);
+        if !self.wanted || !(gap_open || run_open) {
             return false;
         }
+        if self.run {
+            self.last_run = Some(now);
+        }
         self.wanted = false;
+        self.run = false;
         self.last = Some(now);
         true
     }
 
     pub fn note_sent(&mut self, now: Instant) {
         self.wanted = false;
+        self.run = false;
         self.last = Some(now);
+    }
+}
+
+/**
+ * Notices where a camera's frames begin a new run of pictures: the first
+ * picture after withheld frames, and the first frame of a restart. A viewer
+ * may drop withheld frames, or everything before a restart, so the frames
+ * after them are deltas it has nothing to decode against.
+ */
+#[derive(Debug, Default)]
+pub struct FrameRun {
+    seen: bool,
+    withheld: bool,
+    restart: u32,
+}
+
+impl FrameRun {
+    /// Notes a frame; true when it starts a run. A camera's first frame does
+    /// not, since its encoder opens with a keyframe.
+    pub fn note(&mut self, withheld: bool, restart: u32) -> bool {
+        let starts = self.seen && !withheld && (self.withheld || restart != self.restart);
+        self.seen = true;
+        self.withheld = withheld;
+        self.restart = restart;
+        starts
     }
 }
 
@@ -2456,6 +2516,7 @@ impl CameraRegistry {
                                 manifest.crew_location.as_deref(),
                             )),
                             frame_site: std::sync::Mutex::new(None),
+                            frame_run: std::sync::Mutex::new(FrameRun::default()),
                             part_flight_id: manifest.part_flight_id,
                             part_name: manifest.part_name,
                             part_title: manifest.part_title,
@@ -5197,6 +5258,58 @@ mod tests {
         assert!(
             !gate.take(t0 + MIN_KEYFRAME_GAP * 3),
             "the three requests made one IDR"
+        );
+    }
+
+    /// A viewer that discards withheld frames, or what came before a restart,
+    /// can decode the new run only from a keyframe at its start.
+    #[test]
+    fn a_run_starts_after_withheld_frames_and_at_a_restart() {
+        let mut run = FrameRun::default();
+        assert!(!run.note(true, 0), "the first frame starts no run");
+        assert!(!run.note(true, 0));
+        assert!(
+            run.note(false, 0),
+            "the first picture after withheld frames"
+        );
+        assert!(!run.note(false, 0));
+        assert!(run.note(false, 4), "a restart");
+        assert!(!run.note(false, 4));
+        assert!(!run.note(true, 5), "a withheld frame starts nothing");
+        assert!(run.note(false, 5));
+
+        let mut fresh = FrameRun::default();
+        assert!(
+            !fresh.note(false, 3),
+            "a camera's first frame already opens with a keyframe"
+        );
+    }
+
+    /// The keyframe at a run's start does not wait out a gap begun by an
+    /// earlier keyframe, but run starts themselves keep the gap between them.
+    #[test]
+    fn a_run_start_keyframe_skips_the_gap_once_per_gap() {
+        let mut gate = KeyframeGate::default();
+        let t0 = Instant::now();
+        gate.note_sent(t0);
+        gate.request_run_start();
+        assert!(
+            gate.take(t0 + Duration::from_millis(200)),
+            "not held back by the last keyframe"
+        );
+
+        gate.request_run_start();
+        assert!(
+            !gate.take(t0 + Duration::from_millis(400)),
+            "a second run start inside the gap waits"
+        );
+        assert!(gate.pending());
+        assert!(gate.take(t0 + Duration::from_millis(1200)));
+
+        gate.request();
+        assert!(
+            !gate.take(t0 + Duration::from_millis(1300)),
+            "an ordinary request still keeps the gap"
         );
     }
 
