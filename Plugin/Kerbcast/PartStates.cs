@@ -1229,6 +1229,22 @@ namespace Kerbcast
             if (before != 0 || _turn.Degrees != 0) _pivot.localRotation = _rest * Quaternion.Euler(0f, (float)_turn.Degrees, 0f);
         }
 
+        private const float PosedLogEveryS = 5f;
+        private float _posedSaidAt = float.NegativeInfinity;
+
+        /* What a stand-in's animated part was posed to, at most every PosedLogEveryS for each part, and always once it reaches an end. */
+        private void SayPosed(float value)
+        {
+            float now = Time.realtimeSinceStartup;
+            bool end = value <= 0f || value >= 1f;
+            if (!end && now - _posedSaidAt < PosedLogEveryS) return;
+            _posedSaidAt = now;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string pivot = _pivot != null ? $"{_pivot.name} turn={_turn.Degrees.ToString("F1", inv)} open={IsOpen(value)}" : "none";
+            Debug.Log($"[Kerbcast][PICTURE] event=part-posed part={Part} module={Module.Name} kind={Module.Kind} value={value.ToString("F3", inv)} "
+                + $"clipOn={(_animated != null ? _animated.name : "none")} clipS={Module.Length.ToString("F2", inv)} pivot={pivot}");
+        }
+
         public bool ShowsCanopy => _canopy != null && ChuteLook.CanopyShown(_shown);
 
         /* The most a parachute leans from the others of its group once open, in degrees. */
@@ -1296,6 +1312,7 @@ namespace Kerbcast
                 if (_breaks != null && (broken || before == PartStateHistory.Broken)) _breaks.SetActive(!broken);
                 /* Short of the very end, which a looping clip takes for its start. */
                 if (!broken && _animated != null) Module.Sample(_animated, Mathf.Min(value, 0.9999f) * Module.Length);
+                SayPosed(value);
             }
             catch (Exception ex)
             {
