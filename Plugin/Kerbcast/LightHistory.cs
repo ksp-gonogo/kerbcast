@@ -562,6 +562,31 @@ namespace Kerbcast
             return added;
         }
 
+        /*
+         * A craft near one that has just taken an entry, sampled after the
+         * gate this tick: an entry of its own once it is more than
+         * TogetherToleranceM from its prediction. The game moves craft in
+         * physics range by steps that leave their conics by up to the
+         * position tolerance, and alike for craft side by side, so entries
+         * taken together keep the record of one beside the other to a few
+         * centimetres, where entries taken apart would let them differ by
+         * the whole tolerance. Returns whether an entry was added.
+         */
+        public bool SampleTogether(long key, in HistoryState now)
+        {
+            var t = Track(key);
+            if (t == null || t.Ended || !t.HasEntries) return false;
+            var last = t.Last;
+            if (now.Body != last.Body || now.Ut - last.Ut < LightHistoryMath.MinIntervalS) return false;
+            var p = LightHistoryMath.Predict(last, Mu(last.Body), now.Ut);
+            if (!((p.Position - now.Position).Magnitude > LightHistoryMath.TogetherToleranceM)) return false;
+            Arrive(now.Ut);
+            Append(t, now.ToEntry(now.Ut - last.Ut > LightHistoryMath.CoastWindowS ? HistoryReason.CoastEnd : HistoryReason.Departure));
+            t.Prev = now;
+            t.HasPrev = true;
+            return true;
+        }
+
         /* A change of body stamped when it happened, which on rails under warp
            can be long before this tick: the state at the change, after the old
            body's last state at the same UT, so no read carries the old conic

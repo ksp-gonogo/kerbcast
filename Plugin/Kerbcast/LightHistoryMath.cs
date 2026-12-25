@@ -178,6 +178,8 @@ namespace Kerbcast
     internal static class LightHistoryMath
     {
         public const double PositionToleranceM = 1.0;
+        /* How far a craft may be from its prediction when a craft near it takes an entry (LightHistory.SampleTogether). */
+        public const double TogetherToleranceM = 0.05;
         /* At rest on a surface a craft must not float above it or sink into it. */
         public const double SurfaceToleranceM = 0.05;
         /* Between the two tolerances entries come no faster than this, so a slow drive or a craft bobbing in water stays cheap. */

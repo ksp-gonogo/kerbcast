@@ -1966,6 +1966,54 @@ PartRecord[] Parts(uint first, int count)
         "and comes back from a save");
 }
 
+/*
+ * Two craft 23 m apart in a low Mun orbit, each moved by fixed physics steps
+ * that leave their conics by about a metre over minutes, alike for both, as
+ * the game moves craft in physics range. Entries taken apart let the record of
+ * one beside the other differ by up to the position tolerance; taken together
+ * (SampleTogether) they keep within a few centimetres.
+ */
+{
+    double Worst(bool together)
+    {
+        var h = NewRing();
+        double r0 = 222000, speed = Math.Sqrt(MuMun / r0) * 1.0004;
+        var a = new DVec3(r0, 0, 0); var va = new DVec3(0, speed, 0);
+        var b = new DVec3(r0, 0, 23); var vb = new DVec3(0, speed, -0.0004);
+        double ut = 1000, step = 0.02;
+        var truth = new List<(double ut, DVec3 rel)>();
+        /* A slight pull both share, standing in for the game's own drift from the conic: about a metre over the run. */
+        DVec3 Gravity(DVec3 r) => r * (-MuMun / Math.Pow(r.Magnitude, 3)) + new DVec3(0, 1.2e-5, 0);
+        for (int i = 0; i <= 400 / step; i++, ut += step)
+        {
+            /* Semi-implicit Euler, the kind of step that drifts from the conic. */
+            if (i > 0)
+            {
+                va = va + Gravity(a) * step; a = a + va * step;
+                vb = vb + Gravity(b) * step; b = b + vb * step;
+            }
+            if (i % 5 != 0) continue;
+            var sa = State(ut, Mun, a, va); var sb = State(ut, Mun, b, vb);
+            bool took = h.Sample(1, sa, true, false) | h.Sample(2, sb, true, false);
+            /* One craft takes an entry of its own, as a change of its parts gives it. */
+            if (i == 10000) { h.PartsChanged(LightHistory.CraftKey(1), sa); took = true; }
+            if (together && took) { h.SampleTogether(LightHistory.CraftKey(1), sa); h.SampleTogether(LightHistory.CraftKey(2), sb); }
+            if (i % 50 == 0) truth.Add((ut, b - a));
+        }
+        double worst = 0;
+        foreach (var (t, rel) in truth)
+        {
+            if (!h.TryStateAt(1, t, out var ra) || !h.TryStateAt(2, t, out var rb)) return double.NaN;
+            worst = Math.Max(worst, ((rb.Position - ra.Position) - rel).Magnitude);
+        }
+        return worst;
+    }
+    double apart = Worst(false), joint = Worst(true);
+    Console.WriteLine($"     two craft side by side over 400 s: worst separation error {apart:F3} m with entries apart, {joint:F3} m with entries together");
+    Check(apart > 0.2, "craft side by side, one of which takes an entry of its own, drift apart in the record by a good part of the tolerance");
+    Check(joint < 0.06, "taken together, the record keeps one beside the other within a few centimetres");
+}
+
 /* A procedural fairing's shell is kept with its shape, every section of it, until its panels go, and a save brings it back. */
 {
     var r0 = new DVec3(700000, 0, 0); var v0 = new DVec3(0, 2246, 0);

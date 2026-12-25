@@ -98,6 +98,10 @@ namespace Kerbcast
         private readonly List<SeatRecord> _crew = new List<SeatRecord>();
         /* Craft whose parts changed last tick: KSP may only now have worked out their new centre of mass. */
         private readonly HashSet<uint> _settling = new HashSet<uint>();
+        /* The loaded craft off rails this tick with their states, and whether any of them took an entry (SampleTogether). */
+        private readonly List<KeyValuePair<long, HistoryState>> _inPhysics = new List<KeyValuePair<long, HistoryState>>();
+        private bool _physicsEntry;
+        private int _togetherEntries;
         private readonly List<uint> _due = new List<uint>();
         private readonly List<PendingEnd> _pendingDestroy = new List<PendingEnd>();
         private readonly Dictionary<string, float> _partRadius = new Dictionary<string, float>();
@@ -297,6 +301,8 @@ namespace Kerbcast
                 _savedStates.Clear();
             }
             _savedStatesTaken = false;
+            _inPhysics.Clear();
+            _physicsEntry = false;
 
             TakeChangedCompositions(ut, deRot);
             TakeChangedCrews(ut);
@@ -311,6 +317,9 @@ namespace Kerbcast
                 try { TakeStates(v, ut, now); }
                 catch (Exception ex) { Warn($"part states of '{v.vesselName}' failed: {ex.Message}"); }
             }
+            if (_physicsEntry && _inPhysics.Count > 1)
+                foreach (var kv in _inPhysics)
+                    if (History.SampleTogether(kv.Key, kv.Value)) _togetherEntries++;
         }
 
         /* A dead craft KSP keeps for the player to look at has ended: neither its state nor its parts go on the record. */
@@ -340,6 +349,7 @@ namespace Kerbcast
                         : v.loaded && History.MoveCom(pid, ut, v.localCoM.x, v.localCoM.y, v.localCoM.z);
                     if (!changed || v.packed) continue;
                     History.PartsChanged(LightHistory.CraftKey(pid), StateOf(v, ut, deRot));
+                    _physicsEntry = true;
                     if (_dirtyComposition.Contains(pid)) _settling.Add(pid);
                 }
                 catch (Exception ex) { Warn($"parts of '{v.vesselName}' failed: {ex.Message}"); }
@@ -385,7 +395,7 @@ namespace Kerbcast
                 _logCooldown = LogIntervalS;
                 Debug.Log($"{Tag} tracks={History.TrackCount} entries={History.EntryTotal} bytes={History.Bytes} "
                     + $"horizon={History.HorizonS:F0}s floor={History.FloorUt:F1} bodiesOffKepler={History.BodiesOffKepler} "
-                    + $"onRailsDepartures={_packedDepartures} rejectedShifts={_rejectedShifts}");
+                    + $"onRailsDepartures={_packedDepartures} rejectedShifts={_rejectedShifts} togetherEntries={_togetherEntries}");
             }
         }
 
@@ -448,13 +458,19 @@ namespace Kerbcast
 
             var state = StateOf(v, ut, deRot);
             bool added = History.Sample(key, state, gated, checkAttitude: !v.packed);
-            /* Fuel moves the centre of mass without any part event; checked when the gate takes an entry, and every tick on the ground (SettleCom). */
-            if (added && v.loaded && !v.packed)
+            /*
+             * Fuel moves the centre of mass without any part event, and a craft
+             * loaded from a save starts from the centre of mass the save holds,
+             * which may be stale: checked when the gate takes an entry, and
+             * every tick between (SettleCom).
+             */
+            if (v.loaded && !v.packed)
             {
-                var com = v.localCoM;
-                History.MoveCom(pid, ut, com.x, com.y, com.z);
+                if (added) History.MoveCom(pid, ut, v.localCoM.x, v.localCoM.y, v.localCoM.z);
+                else added = SettleCom(v, key, state, ut);
+                _inPhysics.Add(new KeyValuePair<long, HistoryState>(key, state));
+                _physicsEntry |= added;
             }
-            else if (v.loaded && !v.packed && v.LandedOrSplashed) SettleCom(v, key, state, ut);
             if (added && v.packed && known) _packedDepartures++;
             var track = History.Track(key);
             if (track != null && track.Compositions.Count == 0) TakeComposition(v, ut);
@@ -508,25 +524,27 @@ namespace Kerbcast
         }
 
         /*
-         * A craft at rest on the ground takes no entries, so the gate never
-         * carries its centre of mass: one taken as a craft is launched or
-         * loaded there, before KSP has worked out its own, or moved since by
-         * fuel burned on the clamps, would hang its parts that far from where
-         * they stand until it moves.
+         * A craft at rest on the ground, or coasting on its conic, takes no
+         * entries, so the gate never carries its centre of mass: one taken as
+         * a craft is launched or loaded, before KSP has worked out its own
+         * (a save's may be stale), or moved since by fuel burned, would hang
+         * its parts that far from where they are until it next departs.
          * A change past the tolerance gets an entry of its own, as a change
-         * of parts does.
+         * of parts does. True when it did.
          */
-        private void SettleCom(Vessel v, long key, in HistoryState state, double ut)
+        private bool SettleCom(Vessel v, long key, in HistoryState state, double ut)
         {
             var t = History.Track(key);
-            if (t == null || t.Compositions.Count == 0) return;
+            if (t == null || t.Compositions.Count == 0) return false;
             var last = t.Compositions[t.Compositions.Count - 1];
             var com = v.localCoM;
             float dx = com.x - last.ComX, dy = com.y - last.ComY, dz = com.z - last.ComZ;
-            if (!History.MoveCom(v.persistentId, ut, com.x, com.y, com.z)) return;
+            if (!History.MoveCom(v.persistentId, ut, com.x, com.y, com.z)) return false;
             History.PartsChanged(key, state);
             float moved = Mathf.Sqrt(dx * dx + dy * dy + dz * dz);
-            if (moved > SettleLogM) Debug.Log($"{Tag} '{v.vesselName}' centre of mass taken again at rest, {moved:F2} m from the one recorded");
+            if (moved > SettleLogM)
+                Debug.Log($"{Tag} '{v.vesselName}' centre of mass taken again{(v.LandedOrSplashed ? " at rest" : "")}, {moved:F2} m from the one recorded");
+            return true;
         }
 
         /*
