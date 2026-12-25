@@ -1206,6 +1206,8 @@ namespace Kerbcast
                     : _streamSubscribedCount;
                 budget = Math.Min(rateBudget, staggerBudget);
             }
+            /* The lock ended with the scene, so a camera still standing until its part goes would show its viewers the present unasked. */
+            if (SceneEnding) budget = 0;
             _staggerBudget = budget;
 
             for (int i = 0; i < camCount; i++) _ranked[i] = false;
