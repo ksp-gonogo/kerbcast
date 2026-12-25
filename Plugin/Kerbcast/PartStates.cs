@@ -20,6 +20,7 @@ namespace Kerbcast
         Shroud,
         Clamp,
         Throttle,
+        Structure,
     }
 
     /* One module of a part type whose state is recorded, with what it takes to show that state on a copy of the part's model. */
@@ -51,7 +52,8 @@ namespace Kerbcast
      * out or in; ModuleEngines, whose exhaust PastPlumes draws;
      * ModuleParachute, stowed, opening, open or cut (ChuteLook);
      * ModuleWheelSuspension, where it holds a leg's foot or a wheel against
-     * the ground; and ModuleJettison, an engine's shroud or a service
+     * the ground; ModuleStructuralNode, a fairing base's truss and caps shown
+     * or hidden (StructureLook); and ModuleJettison, an engine's shroud or a service
      * module's panels on or off (ShroudLook); LaunchClamp, its tower stretched
      * to the ground and its arm held or let go (ClampLook); and
      * FXModuleAnimateThrottle where it runs a clip along its own lagging
@@ -122,6 +124,8 @@ namespace Kerbcast
                     return Chute(animations, c);
                 case ModuleJettison j:
                     return string.IsNullOrEmpty(j.jettisonName) ? null : new PartStateModule { Kind = PartStateKind.Shroud };
+                case ModuleStructuralNode n:
+                    return string.IsNullOrEmpty(n.rootObject) ? null : new PartStateModule { Kind = PartStateKind.Structure };
                 case LaunchClamp c:
                     return Animated(PartStateKind.Clamp, animations, c.anim_decouple_name, c.trf_animationRoot_name)
                         ?? new PartStateModule { Kind = PartStateKind.Clamp };
@@ -218,6 +222,9 @@ namespace Kerbcast
                 case PartStateKind.Shroud:
                     if (live is ModuleJettison j) ring.ObservePartState(craft, part, m.Index, StateChannel.Look, Shroud(j), true, ut);
                     return;
+                case PartStateKind.Structure:
+                    if (live is ModuleStructuralNode n) ring.ObservePartState(craft, part, m.Index, StateChannel.Look, Structure(n), true, ut);
+                    return;
                 case PartStateKind.Suspension:
                     /* The module keeps the place itself while the craft is in physics, and holds it on rails. */
                     if (live is ModuleWheels.ModuleWheelSuspension s && s.suspensionPos != Unset) ObservePlace(ring, craft, part, m.Index, s.suspensionPos, jump, ut);
@@ -274,6 +281,21 @@ namespace Kerbcast
         {
             var bottom = j.part != null ? j.part.FindAttachNode(j.bottomNodeName) : null;
             return ShroudLook.Of(j.isJettisoned, j.shroudHideOverride, j.ignoreNodes, bottom != null && bottom.attachedPart != null);
+        }
+
+        /* As the module last set its mesh, which it does only at the start and on a decouple outside the editor. */
+        private static float Structure(ModuleStructuralNode n)
+        {
+            if (n.structTransform != null) return StructureLook.Of(n.structTransform.gameObject.activeSelf);
+            var p = n.part;
+            bool attached = false;
+            if (p != null && n.attachNodeNames != null)
+                foreach (var id in n.attachNodeNames.Split(','))
+                {
+                    var node = p.FindAttachNode(id.Trim());
+                    attached |= node != null && node.attachedPart != null;
+                }
+            return StructureLook.Of(StructureLook.IsShown(n.visibilityState, n.spawnManually, n.spawnState, attached, n.reverseVisibility));
         }
 
         /* What ModuleWheelSuspension keeps for a place it has not taken yet. */
@@ -404,6 +426,16 @@ namespace Kerbcast
                         foreach (var a in part.attachNodes) attached |= a != null && a.id == j.bottomNodeName && a.partIdx >= 0;
                     value = ShroudLook.Of(Flag(node, "isJettisoned"), Flag(node, "shroudHideOverride"), j.ignoreNodes, attached);
                     return true;
+                case PartStateKind.Structure:
+                    var n = (ModuleStructuralNode)m.Prefab;
+                    bool held = false;
+                    if (part.attachNodes != null && n.attachNodeNames != null)
+                        foreach (var id in n.attachNodeNames.Split(','))
+                            foreach (var a in part.attachNodes) held |= a != null && a.id == id.Trim() && a.partIdx >= 0;
+                    /* Missing from the save, visibility is the module's default of visible. */
+                    bool visible = !node.HasValue("visibilityState") || Flag(node, "visibilityState");
+                    value = StructureLook.Of(StructureLook.IsShown(visible, n.spawnManually, Flag(node, "spawnState"), held, n.reverseVisibility));
+                    return true;
                 default:
                     return false;
             }
@@ -506,6 +538,8 @@ namespace Kerbcast
         /* A shroud's meshes, one for each of the module's names, and those its last hiding switched off. */
         private readonly List<GameObject> _shrouds;
         private readonly List<GameObject> _hid = new List<GameObject>();
+        /* A structural node's mesh, as the part finds it by name. */
+        private readonly GameObject _structure;
         /* A launch clamp's girder, the top it turns about and its foot, the girder's unstretched length and the stretch last put on it. */
         private readonly Transform _girder, _girderTop, _foot;
         private readonly float _unstretched;
@@ -540,6 +574,11 @@ namespace Kerbcast
                 foreach (var name in j.jettisonName.Split(','))
                     foreach (var t in model.GetComponentsInChildren<Transform>(true))
                         if (t.name == name.Trim()) _shrouds.Add(t.gameObject);
+                return;
+            }
+            if (module.Prefab is ModuleStructuralNode n)
+            {
+                _structure = Named(model, n.rootObject)?.gameObject;
                 return;
             }
             if (module.Prefab is LaunchClamp lc)
@@ -644,14 +683,15 @@ namespace Kerbcast
             return true;
         }
 
-        /* Puts the suspended part back after a clip of the same part has moved it, and hides a hidden shroud again after a variant has shown it. */
+        /* Puts the suspended part back after a clip of the same part has moved it, and hides a hidden shroud or structure again after a variant has shown it. */
         public void Settle()
         {
             if (_placed && _suspended != null) _suspended.localPosition = _place;
             if (_shrouds != null && !float.IsNaN(_shown) && !ShroudLook.IsShown(_shown)) HideShroud();
+            if (_structure != null && !float.IsNaN(_shown)) _structure.SetActive(StructureLook.IsShown(_shown));
         }
 
-        public bool Settles => _suspended != null || _shrouds != null;
+        public bool Settles => _suspended != null || _shrouds != null || _structure != null;
 
         private static bool IsOpen(float position) => position >= 1 - PartStateHistory.Tolerance && position <= 1;
 
@@ -727,6 +767,11 @@ namespace Kerbcast
                 if (Module.Kind == PartStateKind.Shroud)
                 {
                     ShowShroud(value);
+                    return true;
+                }
+                if (Module.Kind == PartStateKind.Structure)
+                {
+                    if (_structure != null) _structure.SetActive(StructureLook.IsShown(value));
                     return true;
                 }
                 bool broken = value == PartStateHistory.Broken;

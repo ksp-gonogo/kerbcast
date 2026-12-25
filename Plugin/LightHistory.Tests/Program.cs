@@ -1883,6 +1883,18 @@ PartRecord[] Parts(uint first, int count)
     Check(again.Load(h.Save(50, 1 << 20, out _), 50, out _) && again.LoadNote == null && Shown(again, 10) && !Shown(again, 40), "and comes back from a save");
 }
 
+/* A fairing base's truss shows only with something on its interstage nodes, and a module that reverses it hides then instead. */
+{
+    Check(StructureLook.IsShown(true, false, false, true, false) && !StructureLook.IsShown(true, false, false, false, false),
+        "a truss shows with a part on one of its nodes, and not on a base with nothing there");
+    Check(!StructureLook.IsShown(false, false, false, true, false), "made invisible, it stays off whatever is attached");
+    Check(StructureLook.IsShown(true, true, true, false, false) && !StructureLook.IsShown(true, true, false, true, false),
+        "one spawned by hand follows whether it is spawned, not its nodes");
+    Check(StructureLook.IsShown(true, false, false, false, true) && !StructureLook.IsShown(true, false, false, true, true),
+        "and a reversed one shows while nothing is attached");
+    Check(StructureLook.IsShown(StructureLook.Of(true)) && !StructureLook.IsShown(StructureLook.Of(false)), "its recorded look reads back the same");
+}
+
 /* A launch clamp stands its tower on the ground: the stretch and the turn the game gave it are kept, and its arm is held until it lets go. */
 {
     Check(ClampLook.ScaleOf(12.5f, 2.5f) == 5f && ClampLook.ScaleOf(3f, 0f) == 1f && ClampLook.ScaleOf(3f, -1f) == 1f

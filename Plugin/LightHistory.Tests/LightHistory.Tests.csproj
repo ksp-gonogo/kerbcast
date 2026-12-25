@@ -17,6 +17,7 @@
     <Compile Include="../Kerbcast/SeatHistory.cs" />
     <Compile Include="../Kerbcast/ChuteLook.cs" />
     <Compile Include="../Kerbcast/ShroudLook.cs" />
+    <Compile Include="../Kerbcast/StructureLook.cs" />
     <Compile Include="../Kerbcast/ClampLook.cs" />
     <Compile Include="../Kerbcast/SavedVector.cs" />
     <Compile Include="../Kerbcast/AimHistory.cs" />
