@@ -43,22 +43,6 @@ namespace Kerbcast
             _ut = ut;
         }
 
-        /* The turn the game gave the panel at `ut`, recorded: drawings after it carry on from there. */
-        public void Recorded(double degrees, double ut)
-        {
-            Degrees = Wrap(degrees);
-            _known = true;
-            _ut = ut;
-        }
-
-        /* How far a pivot turned to `current` stands from `rest` about its own up axis, in degrees, each rotation given as x, y, z and w. */
-        public static double About(double rx, double ry, double rz, double rw, double cx, double cy, double cz, double cw)
-        {
-            double y = rw * cy - ry * cw - rz * cx + rx * cz;
-            double w = rw * cw + rx * cx + ry * cy + rz * cz;
-            return Wrap(2 * Math.Atan2(y, w) * 180 / Math.PI);
-        }
-
         private static double Share(double speed, double seconds) => 1 - Math.Exp(-Math.Max(0, speed) * seconds);
 
         private static double Wrap(double degrees)

@@ -48,8 +48,10 @@ namespace Kerbcast
         FairingSections = 25,
         /* The first of FairingLook.MaxSections pairs, each a section's height then its radius, in metres (FairingLook.Height and Radius). */
         FairingShape = 26,
-        /* How far a panel or radiator that follows the Sun is turned about its pivot from where it rests, in degrees from -180 to 180, as the game turned it. */
-        PanelTurn = 27,
+        /* How the pivot of a panel or radiator that follows the Sun is turned in its parent's axes, as the game turned it: the x, y and z of its rotation, whose w is never negative (ClampLook.Recorded). */
+        PanelTurnX = 27,
+        PanelTurnY = 28,
+        PanelTurnZ = 29,
     }
 
     [System.Flags]
@@ -74,8 +76,6 @@ namespace Kerbcast
         public const float PowerTolerance = 0.02f;
         /* Metres: a wheel's suspension works all the time it rolls, and a centimetre is not seen. */
         public const float PlaceTolerance = 0.01f;
-        /* Degrees: a panel's turn is seen at about a degree. */
-        public const float TurnDegreesTolerance = 1f;
 
         /* Accounting sizes: a line with its two arrays and its place in the dictionary, and one corner. */
         public const int LineBytes = 224;
@@ -119,8 +119,8 @@ namespace Kerbcast
             }
             /* Outside 0 to 1 a look or a spread is a state of its own, not a place along the way; a suspension's place or a tower's height is any length. */
             if (line.Count > 0 && !IsPlace(channel) && (Apart(value) || Apart(line.ValueAt(line.Count - 1, 0)))) jump = true;
-            /* A turn going round past 180 degrees comes back in at -180, and in between it would sweep the other way. */
-            if (line.Count > 0 && channel == StateChannel.PanelTurn && Math.Abs(value - line.ValueAt(line.Count - 1, 0)) > 180) jump = true;
+            /* A pivot turning past half a turn flips its recorded rotation's sign, and in between it would sweep back the other way. */
+            if (line.Count > 0 && IsPanelTurn(channel) && Math.Abs(value - line.ValueAt(line.Count - 1, 0)) > 1) jump = true;
             bool changed = jump ? line.Jump(ut, value, 0, 0) : line.Push(ut, value, 0, 0, ToleranceOf(channel), 0, 0);
             if (changed) Version++;
             return CostOf(line) - before;
@@ -149,14 +149,15 @@ namespace Kerbcast
         private static bool IsPlace(StateChannel channel) =>
             (channel >= StateChannel.SuspensionX && channel <= StateChannel.SuspensionZ) || channel == StateChannel.ClampHeight
             || channel == StateChannel.LightTurn || channel == StateChannel.LightPitch
-            || (channel >= StateChannel.MovingX && channel <= StateChannel.MovingTurnZ) || channel == StateChannel.PanelTurn;
+            || (channel >= StateChannel.MovingX && channel <= StateChannel.MovingTurnZ) || IsPanelTurn(channel);
 
         /* A rotation's parts are no lengths: a hundredth of one would be a degree. */
-        private static bool IsTurn(StateChannel channel) => channel >= StateChannel.MovingTurnX && channel <= StateChannel.MovingTurnZ;
+        private static bool IsTurn(StateChannel channel) => (channel >= StateChannel.MovingTurnX && channel <= StateChannel.MovingTurnZ) || IsPanelTurn(channel);
+
+        private static bool IsPanelTurn(StateChannel channel) => channel >= StateChannel.PanelTurnX && channel <= StateChannel.PanelTurnZ;
 
         private static float ToleranceOf(StateChannel channel) =>
-            channel == StateChannel.EnginePower ? PowerTolerance : channel == StateChannel.PanelTurn ? TurnDegreesTolerance
-            : IsTurn(channel) ? Tolerance : IsPlace(channel) ? PlaceTolerance : Tolerance;
+            channel == StateChannel.EnginePower ? PowerTolerance : IsTurn(channel) ? Tolerance : IsPlace(channel) ? PlaceTolerance : Tolerance;
 
         /* Whether a module's state was recorded at or before `ut`, rather than read back from the first record. */
         public bool RecordedBy(uint part, byte module, StateChannel channel, double ut) =>

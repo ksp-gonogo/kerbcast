@@ -13,5 +13,6 @@
     <Compile Include="../Kerbcast/AimHistory.cs" />
     <Compile Include="../Kerbcast/PartStateHistory.cs" />
     <Compile Include="../Kerbcast/PanelTurn.cs" />
+    <Compile Include="../Kerbcast/ClampLook.cs" />
   </ItemGroup>
 </Project>

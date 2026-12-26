@@ -245,25 +245,44 @@ const uint Cam = 7;
     opening.Moving(0.5, 10);
     Check(eased && turn.Degrees == 0 && opening.Degrees == 0, "it is back at rest once shut, and at rest while it opens");
 
-    /* The game's own turn, recorded: read from the pivot's rotation, held across 180 degrees, and drawn as it is. */
-    double h = 147 * Math.PI / 360, r = 0.3;
-    double fromRest = PanelTurn.About(0, Math.Sin(r), 0, Math.Cos(r), 0, Math.Sin(r + h), 0, Math.Cos(r + h));
-    double past = PanelTurn.About(0, 0, 0, 1, 0, Math.Sin(200 * Math.PI / 360), 0, Math.Cos(200 * Math.PI / 360));
-    Check(Near(fromRest, 147, 1e-9) && Near(past, -160, 1e-9), $"a pivot's turn from its rest is read about its up axis ({fromRest:F1}, {past:F1})");
+    /*
+     * A panel already open when its craft loads, on a pivot that rests turned
+     * (-0.5, -0.5, -0.5, 0.5) and stands at 146.8 degrees about y: its
+     * rotation is recorded as the game has it, with no rest to measure from,
+     * and read back the same. Then it turns on past half a turn, where the
+     * recorded sign flips, without sweeping back the long way.
+     */
     var states = new PartStateHistory();
-    states.Observe(9, 1, StateChannel.PanelTurn, 170f, false, 100);
-    states.Observe(9, 1, StateChannel.PanelTurn, 178f, false, 101);
-    states.Observe(9, 1, StateChannel.PanelTurn, -174f, false, 102);
-    double a = double.NegativeInfinity, b = double.PositiveInfinity;
-    states.TryRead(9, 1, StateChannel.PanelTurn, 101.5, out float across, ref a, ref b);
-    Check(Math.Abs(across) > 170 && !states.RecordedBy(9, 1, StateChannel.PanelTurn, 99) && states.RecordedBy(9, 1, StateChannel.PanelTurn, 100),
-        $"a recorded turn going round past 180 degrees never sweeps back through 0 ({across:F1}), and counts only from its first record");
-    var shown = new PanelTurn();
-    shown.Open(20, Never, 0.25, 200);
-    shown.Recorded(147, 200.02);
-    double kept = shown.Degrees;
-    shown.Open(20, Never, 0.25, 200.04);
-    Check(kept == 147 && shown.Degrees < 147 && shown.Degrees > 140, "a recorded turn is drawn as it is, and the worked-out one carries on from it");
+    void Pivot(double ut, double degrees)
+    {
+        double h = degrees * Math.PI / 360;
+        ClampLook.Recorded(0f, (float)Math.Sin(h), 0f, (float)Math.Cos(h), out float x, out float y, out float z);
+        states.Observe(9, 1, StateChannel.PanelTurnX, x, true, ut);
+        states.Observe(9, 1, StateChannel.PanelTurnY, y, false, ut);
+        states.Observe(9, 1, StateChannel.PanelTurnZ, z, false, ut);
+    }
+    double ReadDegrees(double ut)
+    {
+        double a = double.NegativeInfinity, b = double.PositiveInfinity;
+        states.TryRead(9, 1, StateChannel.PanelTurnX, ut, out float x, ref a, ref b);
+        states.TryRead(9, 1, StateChannel.PanelTurnY, ut, out float y, ref a, ref b);
+        states.TryRead(9, 1, StateChannel.PanelTurnZ, ut, out float z, ref a, ref b);
+        ClampLook.TryTurn(ref x, ref y, ref z, out float w);
+        return 2 * Math.Atan2(y, w) * 180 / Math.PI;
+    }
+    ClampLook.Recorded(-0.5f, -0.5f, -0.5f, 0.5f, out float rx, out float ry, out float rz);
+    states.Observe(8, 1, StateChannel.PanelTurnX, rx, true, 50);
+    states.Observe(8, 1, StateChannel.PanelTurnY, ry, true, 50);
+    states.Observe(8, 1, StateChannel.PanelTurnZ, rz, true, 50);
+    double ra = double.NegativeInfinity, rb = double.PositiveInfinity;
+    states.TryRead(8, 1, StateChannel.PanelTurnY, 60, out float restY, ref ra, ref rb);
+    Pivot(100, 146.8);
+    Pivot(110, 178);
+    Pivot(111, 182);
+    double loaded = ReadDegrees(100), across = ReadDegrees(110.5), after = ReadDegrees(111);
+    Check(Math.Abs(restY + 0.5) < 1e-6 && Near(loaded, 146.8, 0.2) && Math.Abs(across) > 175 && Near(Math.IEEERemainder(after - 182, 360), 0, 0.2)
+        && !states.RecordedBy(9, 1, StateChannel.PanelTurnX, 99) && states.RecordedBy(9, 1, StateChannel.PanelTurnX, 100),
+        $"a panel open at load is read back as the game turned it ({loaded:F1} deg), past half a turn without sweeping back ({across:F1}), from its first record on");
 }
 
 /* ---- a camera whose part has gone ---- */

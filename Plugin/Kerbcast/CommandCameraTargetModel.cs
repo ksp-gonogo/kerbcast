@@ -151,8 +151,8 @@ namespace Kerbcast
                 {
                     pose.NoteOpen(states, value, from);
                     double turnFrom = double.NegativeInfinity;
-                    bool turnRead = states.TryRead(pose.Part, pose.Module.Index, StateChannel.PanelTurn, ut, out float turned, ref turnFrom, ref _statesUntil);
-                    pose.NoteRecordedTurn(turnRead && states.RecordedBy(pose.Part, pose.Module.Index, StateChannel.PanelTurn, ut) ? turned : float.NaN);
+                    bool turnRead = TryPanelTurn(states, pose, ut, ref turnFrom, out var turned);
+                    pose.NoteRecordedTurn(turnRead && states.RecordedBy(pose.Part, pose.Module.Index, StateChannel.PanelTurnX, ut) ? turned : (Quaternion?)null);
                     _statesFrom = Math.Max(_statesFrom, turnFrom);
                 }
                 if (pose.Module.Kind != PartStateKind.Chute) continue;
@@ -359,6 +359,20 @@ namespace Kerbcast
                 || !states.TryRead(pose.Part, m, StateChannel.MovingTurnX, ut, out x, ref from, ref _statesUntil)
                 || !states.TryRead(pose.Part, m, StateChannel.MovingTurnY, ut, out y, ref from, ref _statesUntil)
                 || !states.TryRead(pose.Part, m, StateChannel.MovingTurnZ, ut, out z, ref from, ref _statesUntil)
+                || !ClampLook.TryTurn(ref x, ref y, ref z, out float w)) return false;
+            turn = new Quaternion(x, y, z, w);
+            return true;
+        }
+
+        /* A Sun-following pivot's recorded rotation at `ut`, read back from its first record before it. */
+        private bool TryPanelTurn(PartStateHistory states, PartPose pose, double ut, ref double from, out Quaternion turn)
+        {
+            turn = Quaternion.identity;
+            float x = 0, y = 0, z = 0;
+            byte m = pose.Module.Index;
+            if (!states.TryRead(pose.Part, m, StateChannel.PanelTurnX, ut, out x, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.PanelTurnY, ut, out y, ref from, ref _statesUntil)
+                || !states.TryRead(pose.Part, m, StateChannel.PanelTurnZ, ut, out z, ref from, ref _statesUntil)
                 || !ClampLook.TryTurn(ref x, ref y, ref z, out float w)) return false;
             turn = new Quaternion(x, y, z, w);
             return true;
