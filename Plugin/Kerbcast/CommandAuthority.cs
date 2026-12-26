@@ -227,6 +227,11 @@ namespace Kerbcast
         /* The holder's world model; its publishes are heartbeats too. Goes with the lock. */
         public WorldModelStore WorldModel { get; }
 
+        /* Which instant each part camera shows under the holder. Goes with the lock. */
+        public ShownTimes ShownTimes { get; } = new ShownTimes(() => CaptureEpoch.Game.Value);
+
+        public bool WithholdsUnordered => (Lock.Options & Api.LockOptions.WithholdUnordered) != 0;
+
         public CommandAuthority()
         {
             WorldModel = new WorldModelStore(UnityEngine.Debug.Log, Sites.Replace) { Running = () => Api.KerbcastApi.Instance != null };
@@ -245,6 +250,7 @@ namespace Kerbcast
             Sites.Clear();
             _feeds.Clear();
             _optics.Clear();
+            ShownTimes.Clear();
             SubjectAnchorVisible = true;
             _defaultAnchorPolicy = AnchorPolicy.ObservedOnly;
             _anchorPolicies.Clear();
@@ -286,7 +292,12 @@ namespace Kerbcast
             else _optics[flightId] = knobs;
         }
 
-        public void ClearOptics() => _optics.Clear();
+        /* A new holder starts with nothing an earlier one, or nobody, set on a camera. */
+        public void ClearPerCamera()
+        {
+            _optics.Clear();
+            ShownTimes.Clear();
+        }
 
         public CommandFeedOrders Orders(uint flightId) =>
             _feeds.TryGetValue(flightId, out var o) ? o : null;

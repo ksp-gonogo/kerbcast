@@ -4317,6 +4317,25 @@ describe("KerbcastClient anchors", () => {
     expect(sent("set-anchors")).toHaveLength(before);
   });
 
+  it("tells when a camera's restart counter changes, not when it is first seen", async () => {
+    const { client, push } = await connectedTo({ frameStamps: true });
+    const seen: number[] = [];
+    const off = client.onRestart((id) => seen.push(id));
+    let rtp = 0;
+    const stamp = (flightId: number, restartCounter?: number) =>
+      push({ type: "frame-stamp", content: { flightId, rtpTimestamp: ++rtp, captureUt: rtp, captureEpoch: 0, restartCounter } });
+    stamp(1);
+    stamp(2, 4);
+    stamp(2, 4);
+    expect(seen).toEqual([]);
+    stamp(1, 5);
+    stamp(2);
+    expect(seen).toEqual([1, 2]);
+    off();
+    stamp(1, 6);
+    expect(seen).toEqual([1, 2]);
+  });
+
   it("never sends anchors to a sidecar that predates them", async () => {
     const { client, sent, sayHello } = await connectedTo({ frameStamps: true });
     sayHello();

@@ -85,6 +85,7 @@ namespace Kerbcast
         // (Scatterer destroys and rebuilds its flares on scene change / re-init)
         // and gate the hook on the sun being in that clone's view.
         public bool NeedsPerFrame => true;
+        public bool FinishedImageOnly => false;
         // Near, scaled, and (dual-cam only) far. Scatterer never touches galaxy.
         public CameraLayers AppliesToLayers =>
             CameraLayers.Near | CameraLayers.Scaled | CameraLayers.Far;
@@ -380,7 +381,7 @@ namespace Kerbcast
                    held disabled: the driver replicates the hook's render-time
                    writes and then overrides the occlusion verdict, so a second
                    writer with undocumented OnPreRender order must never run. */
-                bool sunInView = SunInView(cam);
+                bool sunInView = SunInView(cam, state.ScaledSun);
                 if (_flareDrivers.TryGetValue(cam, out var driver) && driver != null)
                 {
                     hook.enabled = false;
@@ -416,10 +417,10 @@ namespace Kerbcast
         // during its render, so part/terrain blocking is already per-clone.
         private const float FlareViewMargin = 0.15f;
 
-        private static bool SunInView(Camera cam)
+        private static bool SunInView(Camera cam, Vector3? scaledSun)
         {
             if (Planetarium.fetch == null || Planetarium.fetch.Sun == null) return false;
-            Vector3 sunPos = (Vector3)Planetarium.fetch.Sun.position;
+            Vector3 sunPos = scaledSun ?? (Vector3)Planetarium.fetch.Sun.position;
             Vector3 vp = cam.WorldToViewportPoint(sunPos);
             return vp.z > 0f
                 && vp.x >= -FlareViewMargin && vp.x <= 1f + FlareViewMargin

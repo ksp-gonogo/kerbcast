@@ -20,6 +20,8 @@ namespace Kerbcast
            craft's position about it at Ut. */
         public int Frame;
         public DVec3 About;
+        /* Seen at the lens's own instant (PastInstant.Craft's nearM), and drawn where the lens's own craft is drawn from. */
+        public bool Near;
 
         public bool Found => Status == PastStatus.Found;
     }
@@ -43,6 +45,7 @@ namespace Kerbcast
             public double T = double.NaN;
             public DVec3 Lens;
             public double Spread;
+            public double Near;
             public double C;
             public int LensBody;
             public long Generation;
@@ -57,10 +60,13 @@ namespace Kerbcast
         private double _coverT = double.NaN;
         private double _spreadNow, _spreadBefore;
 
+        /* Metres from the lens within which a craft is seen at the lens's own instant; NaN for none. */
+        public double NearM { get; set; } = double.NaN;
+
         /* Metres from the solve point within which every camera that asked this frame or the one before sits. */
         public double SpreadM => Math.Max(_spreadNow, _spreadBefore);
-        /* The last render UT any camera asked at. */
-        public double LastT { get; private set; } = double.NaN;
+        /* The game time when a camera last asked for these sights, whatever instant it shows. */
+        public double AskedUt { get; set; } = double.NaN;
         /* Solves run, against sights answered from the frame's earlier solve. */
         public long Solves { get; private set; }
         public long Shared { get; private set; }
@@ -86,13 +92,12 @@ namespace Kerbcast
         public LensSight See<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double c, ref TB tree)
             where TB : IBodyTree
         {
-            LastT = t;
             if (!_seen.TryGetValue(pid, out var seen))
             {
                 if (_seen.Count >= _keep) MakeRoom(t);
                 _seen[pid] = seen = new Seen();
             }
-            if (seen.T == t && seen.Generation == ring.Generation && seen.Spread == SpreadM && seen.C == c && seen.LensBody == lensBody
+            if (seen.T == t && seen.Generation == ring.Generation && seen.Spread == SpreadM && seen.Near.Equals(NearM) && seen.C == c && seen.LensBody == lensBody
                 && seen.Lens.X == lensOffset.X && seen.Lens.Y == lensOffset.Y && seen.Lens.Z == lensOffset.Z)
             {
                 Shared++;
@@ -102,12 +107,17 @@ namespace Kerbcast
             seen.T = t;
             seen.Lens = lensOffset;
             seen.Spread = SpreadM;
+            seen.Near = NearM;
             seen.C = c;
             seen.LensBody = lensBody;
             seen.Generation = ring.Generation;
             double notBefore = seen.Hold.NotBefore(t, ring.Generation, c, lensBody);
-            var sight = PastInstant.Craft(ring, pid, t, lensBody, lensOffset, c, ref tree, notBefore, seen.Hold.Frame, SpreadM);
-            seen.Sight = new LensSight { Status = sight.Status, Pid = pid, Ut = sight.Ut, State = sight.State, Track = sight.Track, Frame = sight.Frame, About = sight.About };
+            var sight = PastInstant.Craft(ring, pid, t, lensBody, lensOffset, c, ref tree, notBefore, seen.Hold.Frame, SpreadM, NearM);
+            seen.Sight = new LensSight
+            {
+                Status = sight.Status, Pid = pid, Ut = sight.Ut, State = sight.State, Track = sight.Track, Frame = sight.Frame, About = sight.About,
+                Near = sight.Near,
+            };
             if (!sight.Found)
             {
                 seen.Hold.Reset();
@@ -124,7 +134,9 @@ namespace Kerbcast
          * The craft as its arriving light shows it, in the identity it had
          * then. A craft that came off another (undock, decouple, EVA) is drawn
          * as part of the craft it came off until the light of its split
-         * arrives; that craft's parts at the instant include it.
+         * arrives; that craft's parts at the instant include it. Where that
+         * craft's last light is already in, as when it broke up into the
+         * craft, the craft is drawn at its own first instant instead.
          */
         public LensSight SeeAsItWas<TB>(LightHistory ring, uint pid, double t, int lensBody, DVec3 lensOffset, double c, ref TB tree)
             where TB : IBodyTree
@@ -134,9 +146,33 @@ namespace Kerbcast
             {
                 uint parent = IdentityReplay.SplitParent(ring, sight.Pid, t);
                 if (parent == 0) break;
-                sight = See(ring, parent, t, lensBody, lensOffset, c, ref tree);
+                var before = See(ring, parent, t, lensBody, lensOffset, c, ref tree);
+                if (before.Status == PastStatus.Gone && EndedFirst(ring, parent, sight.Pid, t)) return First(ring, sight.Pid, t, lensBody, ref tree, sight);
+                sight = before;
             }
             return sight;
+        }
+
+        /* Whether `parent`'s record ends no later than `child`'s starts, so no instant has both. */
+        private static bool EndedFirst(LightHistory ring, uint parent, uint child, double t)
+        {
+            var from = ring.TrackFor(parent, t);
+            var to = ring.TrackFor(child, t);
+            return from != null && to != null && to.HasEntries && from.EndUt <= to.StartUt;
+        }
+
+        /* Craft `pid` at its first instant (PastInstant.FirstInstant), or `otherwise` when its record holds none. */
+        private static LensSight First<TB>(LightHistory ring, uint pid, double t, int lensBody, ref TB tree, LensSight otherwise)
+            where TB : IBodyTree
+        {
+            var first = PastInstant.FirstInstant(ring, pid, t, lensBody, ref tree);
+            if (!first.Found) return otherwise;
+            var parts = ring.CompositionAt(first.Track, first.Ut);
+            return new LensSight
+            {
+                Status = first.Status, Pid = pid, Ut = first.Ut, State = first.State, Track = first.Track, Frame = first.Frame,
+                About = first.About, Parts = parts, SizeM = parts != null ? parts.SizeM : 0,
+            };
         }
 
         /*
@@ -187,8 +223,8 @@ namespace Kerbcast
             else _keep *= 2;
         }
 
-        /* Whether nobody has asked for a while, or the clock went back past the last ask. */
-        public bool Stale(double t) => !(LastT >= t - StaleUt && LastT <= t);
+        /* Whether at game time `now` nobody has asked for a while, or the game went back past the last ask. */
+        public bool Stale(double now) => !(AskedUt >= now - StaleUt && AskedUt <= now);
     }
 
     /* How craft ids follow one another through docks and splits, from the ring's identity events. */
@@ -251,19 +287,23 @@ namespace Kerbcast
 
         public int Count => _lenses.Count;
 
-        public LensSights For(long key, double t)
+        /* The sights of lens `key`, asked for at game time `now`: the present, not the instant a lens shows. */
+        public LensSights For(long key, double now)
         {
-            if (_lenses.TryGetValue(key, out var lens)) return lens;
-            Prune(t);
-            _lenses[key] = lens = new LensSights();
+            if (!_lenses.TryGetValue(key, out var lens))
+            {
+                Prune(now);
+                _lenses[key] = lens = new LensSights();
+            }
+            lens.AskedUt = now;
             return lens;
         }
 
-        public void Prune(double t)
+        public void Prune(double now)
         {
             _scratch.Clear();
             foreach (var kv in _lenses)
-                if (kv.Value.Stale(t)) _scratch.Add(kv.Key);
+                if (kv.Value.Stale(now)) _scratch.Add(kv.Key);
             foreach (var k in _scratch) _lenses.Remove(k);
         }
 

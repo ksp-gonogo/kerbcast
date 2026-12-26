@@ -304,6 +304,21 @@ class FakeRecordingClient implements RecordingClient {
     for (const h of [...this.listeners]) h(undefined);
   }
 
+  private readonly restartHandlers = new Set<(flightId: number) => void>();
+  onRestart(handler: (flightId: number) => void): () => void {
+    this.restartHandlers.add(handler);
+    return () => this.restartHandlers.delete(handler);
+  }
+
+  /** Test hook: a camera's restart counter changes. */
+  restart(flightId: number): void {
+    for (const h of [...this.restartHandlers]) h(flightId);
+  }
+
+  get restartListenerCount(): number {
+    return this.restartHandlers.size;
+  }
+
   /** Live settings-change subscription count, to assert a wait releases its subscription. */
   get listenerCount(): number {
     return this.listeners.size;
@@ -1686,6 +1701,18 @@ describe("RecordingController when the camera goes away", () => {
     expect(handle.utEnd).toBe(104);
     expect(ctrl.getSnapshot().recordings.map((r) => r.recordingId)).toEqual([id]);
     expect(ended).toEqual([{ recording: handle, endedBy: "camera-gone" }]);
+  });
+
+  it("ends only the recording of the camera whose picture started again", async () => {
+    client.captureUt = 100;
+    const id = ctrl.startRecording(1);
+    client.restart(2);
+    await flush();
+    expect(ctrl.isRecording(1)).toBe(true);
+    client.restart(1);
+    await flush();
+    expect(ctrl.fetchRecording(id)!.endedBy).toBe("camera-gone");
+    expect(client.restartListenerCount).toBe(0);
   });
 
   it("saves the clip as camera-gone when a revert starts a new capture epoch", async () => {

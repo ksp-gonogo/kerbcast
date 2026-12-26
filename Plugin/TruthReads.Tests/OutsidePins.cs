@@ -3,6 +3,8 @@ static class OutsidePins
 {
     public static readonly Pin[] All =
     {
+        Pin.Line("KerbcastCameraShown.cs", "KerbcastCamera.NoteIds", "if (v != null) _craftPid = v.persistentId;", 1,
+            "which craft's record the camera's own part is looked up in, never where it is"),
         Pin.Line("AnchorProjector.cs", "AnchorProjector.Hidden", "if (part == ignorePart || (ignoreVessel != null && part.vessel == ignoreVessel) || f.Cam.OwnsPart(part)) continue;", 1,
             "observed anchor: the craft whose own parts the occlusion test skips"),
         Pin.Line("AnchorProjector.cs", "AnchorProjector.PartRadius", "_partRadii[part.persistentId] = new KeyValuePair<float, double>(now, r);", 1,
@@ -63,6 +65,12 @@ static class OutsidePins
             "docking facts of the part a camera is mounted on"),
         Pin.Line("KerbcastControl.cs", "KerbcastControl.ToView", "if (vessel != null) pos -= vessel.CoM;", 1,
             "a part camera's pose relative to its own craft"),
+        Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.ReplaceKept", "if (!_kept.GivesWayTo(flightId, craft == FlightGlobals.ActiveVessel)) return false;", 1,
+            "whether the player flies the wreck a part camera was kept from, which brings its live camera back; no command camera asks"),
+        Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.CloseKept", "OnVesselSwitching(FlightGlobals.ActiveVessel, null);", 1,
+            "whether the craft the player flew was lost by the time the scene ends, which keeps the part cameras on its wreck; no command camera asks"),
+        Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.OnVesselSwitching", "_lostCraft = from != null && from.state == Vessel.State.DEAD ? from.persistentId : 0;", 1,
+            "whether the craft the player leaves was lost, which keeps the part cameras on its wreck; no command camera asks"),
         Pin.Line("KerbcastCore.cs", "KerbcastCore.Awake", "RebuildCameraList(FlightGlobals.ActiveVessel);", 1,
             "the active craft's part cameras are listed"),
         Pin.Line("KerbcastCore.cs", "KerbcastCore.OnVesselChange", "Debug.Log($\"[Kerbcast] vessel change: {(v != null ? v.vesselName : \"<null>\")}\");", 1,

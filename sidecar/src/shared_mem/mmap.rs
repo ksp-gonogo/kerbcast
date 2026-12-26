@@ -137,6 +137,33 @@ pub struct CaptureStamp {
     pub boundary_m: Option<f64>,
     /// A command camera's state as this frame shows it.
     pub command: Option<Arc<FrameCommandState>>,
+    /// Which instant a part camera's frame shows, and its aim in it.
+    pub shown: ShownStamp,
+}
+
+/// See the fields of the same names on `FrameStampPayload`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShownStamp {
+    pub from_record: bool,
+    pub undrawn_reason: Option<Arc<str>>,
+    pub restart_counter: u32,
+    pub pan_yaw: Option<f64>,
+    pub pan_pitch: Option<f64>,
+    pub still: bool,
+    pub crew_location: Option<Arc<str>>,
+}
+
+impl ShownStamp {
+    /// A frame of the scene as it stood, from a camera that does not pan.
+    pub const PLAIN: ShownStamp = ShownStamp {
+        from_record: false,
+        undrawn_reason: None,
+        restart_counter: 0,
+        pan_yaw: None,
+        pan_pitch: None,
+        still: false,
+        crew_location: None,
+    };
 }
 
 impl CaptureStamp {
@@ -149,6 +176,7 @@ impl CaptureStamp {
         live_light_time_s: None,
         boundary_m: None,
         command: None,
+        shown: ShownStamp::PLAIN,
     };
 
     /// A stamp with only the UT and epoch known.
@@ -167,6 +195,7 @@ struct SlotMeta {
     anchors: Option<Arc<Vec<FrameAnchor>>>,
     boundary_m: Option<f64>,
     command: Option<Arc<FrameCommandState>>,
+    shown: ShownStamp,
 }
 
 #[derive(serde::Deserialize)]
@@ -180,6 +209,20 @@ struct MetaObject {
     /// (an aim kind it does not know, say) costs only itself.
     #[serde(default)]
     command: Option<serde_json::Value>,
+    #[serde(default)]
+    from_record: bool,
+    #[serde(default)]
+    undrawn_reason: Option<String>,
+    #[serde(default)]
+    restart_counter: u32,
+    #[serde(default)]
+    pan_yaw: Option<f64>,
+    #[serde(default)]
+    pan_pitch: Option<f64>,
+    #[serde(default)]
+    still: bool,
+    #[serde(default)]
+    crew_location: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -195,12 +238,21 @@ fn parse_meta(bytes: &[u8]) -> SlotMeta {
     if bytes.is_empty() {
         return SlotMeta::default();
     }
-    let (anchors, boundary_m, command) = match serde_json::from_slice::<MetaShape>(bytes) {
+    let (anchors, boundary_m, command, shown) = match serde_json::from_slice::<MetaShape>(bytes) {
         Ok(MetaShape::Object(o)) => {
             let o = *o;
-            (o.anchors, o.boundary_m, o.command)
+            let shown = ShownStamp {
+                from_record: o.from_record,
+                undrawn_reason: o.undrawn_reason.map(Arc::from),
+                restart_counter: o.restart_counter,
+                pan_yaw: o.pan_yaw,
+                pan_pitch: o.pan_pitch,
+                still: o.still,
+                crew_location: o.crew_location.map(Arc::from),
+            };
+            (o.anchors, o.boundary_m, o.command, shown)
         }
-        Ok(MetaShape::Anchors(a)) => (a, None, None),
+        Ok(MetaShape::Anchors(a)) => (a, None, None, ShownStamp::PLAIN),
         Err(e) => {
             tracing::debug!(error = %e, "frame metadata unreadable; ignored");
             return SlotMeta::default();
@@ -217,6 +269,7 @@ fn parse_meta(bytes: &[u8]) -> SlotMeta {
         anchors: (!anchors.is_empty()).then(|| Arc::new(anchors)),
         boundary_m: boundary_m.filter(|b| b.is_finite() && *b > 0.0),
         command,
+        shown,
     }
 }
 
@@ -916,6 +969,7 @@ impl MmapFrameRing {
                         .then_some(live_light_time),
                     boundary_m: meta.boundary_m,
                     command: meta.command,
+                    shown: meta.shown,
                 },
                 pixels,
             });
@@ -1161,6 +1215,33 @@ mod tests {
             "and costs the anchors nothing"
         );
         assert_eq!(parse_meta(b""), SlotMeta::default());
+        assert_eq!(odd.shown, ShownStamp::PLAIN);
+        let shown = parse_meta(br#"{"fromRecord":true,"undrawnReason":"nearTerrain","restartCounter":3,"panYaw":-12.5,"panPitch":0}"#).shown;
+        assert_eq!(
+            shown,
+            ShownStamp {
+                from_record: true,
+                undrawn_reason: Some("nearTerrain".into()),
+                restart_counter: 3,
+                pan_yaw: Some(-12.5),
+                pan_pitch: Some(0.0),
+                still: false,
+                crew_location: None,
+            }
+        );
+        let still = parse_meta(
+            br#"{"fromRecord":true,"restartCounter":2,"still":true,"crewLocation":"seat"}"#,
+        )
+        .shown;
+        assert_eq!(
+            still.crew_location.as_deref(),
+            Some("seat"),
+            "a kerbal camera's crew location reads back"
+        );
+        assert!(
+            still.still && still.from_record && still.undrawn_reason.is_none(),
+            "a kerbal camera's still reads as one"
+        );
     }
 
     /// A writer older than 1.12 leaves the live bound zero: no delay. One

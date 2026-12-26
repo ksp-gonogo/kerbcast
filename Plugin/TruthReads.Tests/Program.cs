@@ -79,16 +79,32 @@ var trackPins = new[]
 var ringRule = new Rule("the light-time history",
     @"\bLightHistory\b|\bLightHistoryHost\b|\bRingBodies\b|\bPastSight\b|\bHistoryTrack\b|\bPastInstant\s*\.\s*Craft\b"
     + @"|\busing\s+static\s+Kerbcast\s*\.\s*PastInstant\b|(?<![\w.])Craft\s*\(|\bComposition\b|\bPartRecord\b");
-var ringFiles = new[] { "PicturePass.cs", "LensSights.cs", "PictureCull.cs" };
+var ringFiles = new[] { "PicturePass.cs", "LensSights.cs", "PictureCull.cs", "PastLens.cs" };
 /* The lock hands the holder's light speed to the history, which writes to it and reads nothing back; the history's parts at a craft's past instant go from the picture pass to the stand-in built from them. */
 var ringPins = new[]
 {
     Pin.Line("CommandCameraRig.cs", "CommandCameraRig.HistoryBody", "LightHistoryHost.History.TryStateAt(pid, ut, out var state) ? state.Body : -1;", 1,
         "truth with a light speed reads only which body the history had its craft about, to tell an SOI change from going on rails; truth knows the body already"),
+    Pin.Line("KerbcastCameraShown.cs", "KerbcastCamera.TryRecordedAim", "if (!LightHistoryHost.History.Aims.TryAimAt(FlightId, ut, out var recorded)) return false;", 1,
+        "how this very camera was aimed at the instant it draws; nothing about any craft"),
+    Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.Kept", "_kept.KeptSeconds = LightHistoryHost.KeptSeconds;", 1,
+        "how long the holder asked for history to be kept, which is how long a part camera stays after its part; no craft's state"),
+    Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.Kept", "_kept.Held = LightHistoryHost.KeptHeld;", 1,
+        "whether a loaded save's history is still held whole, which holds the kept cameras saved with it; no craft's state"),
+    Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.KeptCamerasWait", "return (LightHistoryHost.KeptSeconds > 0 || LightHistoryHost.KeptHeld) && KeptCameraStore.Count > 0;", 1,
+        "how long the holder asked for history to be kept, or whether a loaded save's is still held; no craft's state"),
+    Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.KeptCamerasWait", "KeptCameraStore.GameLoaded(LightHistoryHost.CurrentGameIdentity());", 1,
+        "which save is loaded, so another save's kept cameras go; no craft's state"),
+    Pin.Line("KerbcastCoreKept.cs", "KerbcastCore.StaysOnSwitch", "bool wreck = _lostCraft != 0 && LightHistoryHost.CameOff(part.CraftPid, _lostCraft);", 1,
+        "whether a part camera's craft came off the one the player lost, by the recorded splits; decides only whether that camera is kept"),
     Pin.Line("KerbcastCore.cs", "KerbcastCore.AppendCosts", "var ring = LightHistoryHost.History;", 1,
         "telemetry reads the history's size and track counts, never a craft's state"),
     Pin.Line("KerbcastControl.cs", "KerbcastControl.SetLightSpeedCore", "LightHistoryHost.History.SetLightSpeed(metresPerSecond);", 1,
         "the holder's light speed goes to the history; nothing is read back"),
+    Pin.Line("KerbcastControl.cs", "KerbcastControl.TakeLockCore", "LightHistoryHost.Keep.LockTaken(owner);", 1,
+        "another owner taking the lock ends how far back the history was asked to be kept; nothing is read back"),
+    Pin.Line("KerbcastControl.cs", "KerbcastControl.KeepHistoryCore", "LightHistoryHost.Keep.Keep(KerbcastCore.Instance?.CommandAuthority?.Lock, seconds, owner, Time.realtimeSinceStartup);", 1,
+        "how far back the holder wants the history kept goes to it; nothing is read back"),
     Pin.Line("CommandAuthority.cs", "CommandAuthority.Reset", "if (Lock.LightSpeed.HasValue) LightHistoryHost.History.SetLightSpeed(null);", 1,
         "the light speed ends with the lock; nothing is read back"),
     Pin.Line("DrawnSubject.cs", "DrawnSubject.ShownParts", "public Composition ShownParts { get; private set; }", 1, "the subject's parts at its past instant"),
@@ -98,7 +114,14 @@ var ringPins = new[]
     Pin.Whole("CommandCameraTargetModel.cs", "CommandCameraTargetModel.AddRecord", "one part of a history-built stand-in"),
     Pin.Whole("CommandCameraTargetModel.cs", "CommandCameraTargetModel.ComOf", "the point a history-built stand-in hangs from"),
     Pin.Whole("CommandCameraTargetModel.cs", "CommandCameraTargetModel.Update", "a history-built stand-in's parts changing"),
+    Pin.Whole("CommandCameraTargetModel.cs", "CommandCameraTargetModel.ShowStates", "how a history-built stand-in's parts looked at the instant drawn"),
     Pin.Whole("CommandCameraTargetModel.cs", "CommandCameraTargetModel.Build", "builds a stand-in from the history's parts"),
+    Pin.Whole("CommandCameraTargetModel.cs", "CommandCameraTargetModel.FaceAir", "which way a stand-in's craft moved through the air at the instant drawn, for its open parachutes"),
+    Pin.Line("PastPlumes.cs", "PastPlumes.Add", "var track = LightHistoryHost.History.TrackFor(pid, ut);", 1,
+        "the picture: which engines of a stand-in burned at the instant drawn"),
+    Pin.Line("PastPlumes.cs", "Engines.Of", "public Composition Of;", 1, "the parts a stand-in's engines were found among, to look again when they change"),
+    Pin.Whole("PastPlumes.cs", "PastPlumes.AirAt", "the picture: how high a stand-in's craft was at the instant drawn, for the air its exhaust meets"),
+    Pin.Whole("PastPlumes.cs", "PastPlumes.Sample", "the picture: where a stand-in's craft was and how its engines ran over the life of the smoke still in the air at the instant drawn"),
     Pin.Whole("PictureStandIns.cs", "StandIns.For", "a camera's shared stand-in, shown with the history's parts at the craft's past instant"),
 };
 
@@ -121,6 +144,8 @@ var truthPins = new[]
     Pin.Whole("KerbcastCore.cs", "KerbcastCore.CatalogVessels",
         "the site catalog lists every craft the game has, for building vantage lists; scoring still gates each vantage on what its own site knows"),
     Pin.Whole("PicturePass.cs", "PictureLens.OnCraft", "the picture: a camera's lens on the craft it rides"),
+    Pin.Line("ScaledShift.cs", "ScaledShift.Follow", "var p = r.transform.position;", 1, "the picture: where a body's own cloud layer stands in scaled space, for its shader; never a craft"),
+    Pin.Line("ScaledShift.cs", "ScaledShift.FollowShell", "Centre = afg.transform.position, Camera = new Vector4(eye.x, eye.y, eye.z, 0f), Height = height, Height2 = height * height,", 1, "the picture: where a body's atmosphere shell stands in scaled space, for its shader; never a craft"),
     Pin.Whole("PicturePass.cs", "PicturePass.Locate", "the picture: whether a craft draws itself live or is drawn at its past instant"),
     Pin.Whole("PicturePass.cs", "PicturePass.Drawn", "the picture: the craft a tracking camera aims at, where it is drawn"),
     Pin.Whole("PicturePass.cs", "PicturePass.TryCraftPoint", "where a lens on a craft stands, shared by part cameras and a command camera's vantage"),
@@ -205,6 +230,7 @@ var picturePins = new[]
     Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.FinishDrawn", "picture: sub-pixel camera, clip plan, marker"),
     Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.EnsureModel", "picture: the stand-in model"),
     Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.DecideStandIn", "picture: marker or model for the drawn craft, and the model placed"),
+    Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.PoseModel", "picture: the stand-in model's parts posed as they were"),
     Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.SubjectSizeM", "picture: the drawn craft's size, from its stand-in model or recorded parts"),
     Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.ModelMatches", "picture: whether the stand-in model is the drawn craft's"),
     Pin.Whole("CommandCameraMath.cs", "CommandCameraMath.SubjectSizeM", "picture: the size a rig judges its drawn craft's stand-in by"),
@@ -346,7 +372,7 @@ Check(Directory.Exists(pluginDir), $"plugin source found at {pluginDir}");
 var extraFiles = new[] { "KerbcastControl.cs", "KerbcastCore.cs", "AnchorProjector.cs", "KerbcastApiImpl.cs", "NetworkStore.cs" };
 bool InScope(string file) =>
     file.StartsWith("Command", StringComparison.Ordinal) || extraFiles.Contains(file)
-    || new[] { "IFixSource.cs", "TruthFixSource.cs", "DrawnSubject.cs", "PicturePass.cs", "PictureHiding.cs", "PictureStandIns.cs", "PictureCull.cs", "LensSights.cs", "SubjectTrack.cs", "SubjectSelection.cs", "CraftFixState.cs",
+    || new[] { "IFixSource.cs", "TruthFixSource.cs", "DrawnSubject.cs", "PicturePass.cs", "PictureHiding.cs", "PictureStandIns.cs", "PictureCull.cs", "PastLens.cs", "PastLayers.cs", "PastPlumes.cs", "PastHaze.cs", "ScaledShift.cs", "KerbcastCameraShown.cs", "KerbcastCameraKept.cs", "KerbcastCoreKept.cs", "KerbcastCoreGround.cs", "PastGrounds.cs", "LensSights.cs", "SubjectTrack.cs", "SubjectSelection.cs", "CraftFixState.cs",
         "ProviderFixSource.cs", "WorldModelStore.cs", "WorldModelSnapshot.cs", "Kinematics.cs", "KinematicsWorld.cs" }.Contains(file);
 
 var scoped = Directory.Exists(pluginDir)
@@ -413,7 +439,7 @@ Check(lightTimeMembers.Count == 1 && lightTimeMembers[0] == "LightSpeed"
     && Regex.IsMatch(lightTime.Groups["body"].Value, @"public\s+static\s+double\?\s+LightSpeed\s*=>"),
     $"LightTime exposes only the light speed ({string.Join(", ", lightTimeMembers)})");
 
-var pictureFiles = new[] { "DrawnSubject.cs", "PicturePass.cs", "PictureHiding.cs", "PictureStandIns.cs", "PictureCull.cs", "LensSights.cs", "CommandCameraTargetModel.cs" };
+var pictureFiles = new[] { "DrawnSubject.cs", "PicturePass.cs", "PictureHiding.cs", "PictureStandIns.cs", "PictureCull.cs", "PastLens.cs", "PastLayers.cs", "PastPlumes.cs", "PastHaze.cs", "ScaledShift.cs", "LensSights.cs", "CommandCameraTargetModel.cs", "KerbcastCameraShown.cs" };
 var pictureResult = Policy.Apply(sources.Values, new[] { pictureTokens }, pictureFiles, picturePins, _ => true);
 foreach (var u in pictureResult.Unexpected) Console.WriteLine("     picture state outside the picture: " + u);
 Check(pictureResult.Unexpected.Count == 0, $"knowledge code reads no picture state ({pictureResult.Unexpected.Count} found)");

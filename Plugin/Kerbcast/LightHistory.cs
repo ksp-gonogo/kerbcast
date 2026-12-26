@@ -48,6 +48,13 @@ namespace Kerbcast
         public PartRecord[] Parts;
         public float ComX, ComY, ComZ;
         public float SizeM;
+        /* The track's reach added to a part beyond its model's own (HistoryTrack.Reach), shared with it; null for none. */
+        internal Dictionary<uint, float> Reach;
+
+        /* A part's bounding radius about its own origin, with any reach the record has given it. */
+        public float RadiusOf(in PartRecord p) => p.RadiusM + ReachOf(Reach, p.Pid);
+
+        private static float ReachOf(Dictionary<uint, float> reach, uint part) => reach != null && reach.TryGetValue(part, out float r) ? r : 0f;
 
         public bool SameParts(Composition o)
         {
@@ -57,14 +64,14 @@ namespace Kerbcast
             return true;
         }
 
-        /* Largest distance of any part's extent from the centre of mass. */
-        public static float Size(PartRecord[] parts, float comX, float comY, float comZ)
+        /* Largest distance of any part's extent from the centre of mass, with the reach `reach` adds to a part. */
+        public static float Size(PartRecord[] parts, float comX, float comY, float comZ, Dictionary<uint, float> reach = null)
         {
             double r = 0;
             foreach (var p in parts)
             {
                 double dx = p.Px - comX, dy = p.Py - comY, dz = p.Pz - comZ;
-                r = Math.Max(r, Math.Sqrt(dx * dx + dy * dy + dz * dz) + p.RadiusM);
+                r = Math.Max(r, Math.Sqrt(dx * dx + dy * dy + dz * dz) + p.RadiusM + ReachOf(reach, p.Pid));
             }
             return (float)r;
         }
@@ -120,6 +127,16 @@ namespace Kerbcast
         internal readonly List<Composition> Compositions = new List<Composition>();
         internal readonly List<HistoryEvent> Events = new List<HistoryEvent>();
         internal readonly List<BodySphere> Spheres = new List<BodySphere>();
+        /* How its deploying parts and variants looked, or null when none was recorded. */
+        internal PartStateHistory States;
+        /* Who sat in which seat, or null while its crew has not been looked at. */
+        internal SeatHistory Seats;
+        /*
+         * Metres a part reaches beyond its model's own bounds, by part id: a
+         * launch clamp's girder stretched down to the ground (ClampHeight).
+         * Null while no part has any.
+         */
+        internal Dictionary<uint, float> Reach;
 
         /* Set when a new life under the same id moved this one aside. */
         public bool IsGhost { get; internal set; }
@@ -214,8 +231,8 @@ namespace Kerbcast
        outside any scene. Nothing of it is exposed through a public API; the
        picture reads it to draw what a lens's arriving light shows.
 
-       It runs only while active: a lock holder has a reservation or a light
-       speed is set. A player with no holder pays nothing, and each time it
+       It runs only while active: a lock holder has a reservation or asked for
+       history to be kept, or a light speed is set. A player with no holder pays nothing, and each time it
        turns on it starts empty, like a save from before the ring existed,
        unless it holds a save's history and no game time has passed since.
 
@@ -234,6 +251,8 @@ namespace Kerbcast
         public const int EventBytes = 24;
         public const int TrackBytes = 256;
         public const int ChunkBytes = 96;
+        private const int StatesBytes = 160;
+        private const int SeatsBytes = 64;
 
         private const long BodyKeyBase = 1L << 32;
         private const long GhostKeyBase = 1L << 40;
@@ -242,14 +261,16 @@ namespace Kerbcast
         /* The floor never reaches the newest instant; reads there must still work. */
         private const double FloorMarginS = 1e-3;
         private const int ChunkPoolMax = 64;
-        /* A centre of mass that moves less than this keeps its record. */
+        /* A centre of mass that moves less than this keeps its record: less on a surface, where the gap under the craft shows it. */
         private const float ComToleranceM = 0.1f;
+        private const float SurfaceComToleranceM = 0.02f;
 
         private readonly Dictionary<long, HistoryTrack> _tracks = new Dictionary<long, HistoryTrack>();
         private readonly Dictionary<uint, List<HistoryTrack>> _ghosts = new Dictionary<uint, List<HistoryTrack>>();
         /* Latched for the game, through a rewind or a load, so a body's track stays continuous once it has one. */
         private readonly HashSet<int> _offKepler = new HashSet<int>();
         private readonly List<long> _scratch = new List<long>();
+        private readonly HashSet<uint> _partScratch = new HashSet<uint>();
         private readonly Stack<EntryChunk> _pool = new Stack<EntryChunk>();
         private HistoryBody[] _bodies = new HistoryBody[0];
         private long _bytes;
@@ -259,9 +280,13 @@ namespace Kerbcast
            second trim until the ring has grown well past it. */
         private long _capBlockedAt = -1;
         private bool _reservation;
+        private double _keepS;
         private double? _lightSpeed;
         private double? _heldSpeed;
         private double? _devSpeed;
+
+        /* Where each camera pointed over the same horizon. */
+        public AimHistory Aims { get; } = new AimHistory();
 
         /* Raised when time went back and the ring dropped what came after. */
         public event Action<double> Rewound;
@@ -271,7 +296,8 @@ namespace Kerbcast
         /* The slowest speed set in this game; the horizon under a reservation
            with no speed. The save carries it across loads. */
         public double? SlowestLightSpeed { get; private set; }
-        public bool Active => _reservation || _lightSpeed.HasValue;
+        /* On while anything asks for history, and while a save's history is held after a load for its host to ask again, so no game time goes unsampled meanwhile. */
+        public bool Active => _reservation || _lightSpeed.HasValue || _keepS > 0 || HoldingRestored;
 
         /* The longest distance between a lens and a craft in this system. */
         public double SystemDiameterM { get; set; }
@@ -282,7 +308,9 @@ namespace Kerbcast
         /* Switching a slow (scaled) light speed on mid-game lengthens the horizon at
            once, but the ring only holds what it sampled since it turned on, so
            the first stretch may have less history than the new horizon. */
-        public double HorizonS => LightHistoryMath.HorizonS(SystemDiameterM, _lightSpeed ?? SlowestLightSpeed ?? SpeedOfLight);
+        public double HorizonS => LightHorizonS + _keepS;
+        /* The part of the horizon a picture of the present needs: the longest its light can have travelled. */
+        public double LightHorizonS => LightHistoryMath.HorizonS(SystemDiameterM, _lightSpeed ?? SlowestLightSpeed ?? SpeedOfLight);
         /* The oldest instant the ring can answer for; raised by the horizon and the memory cap. */
         public double FloorUt { get; private set; } = double.NegativeInfinity;
         public double LatestUt => _latestUt;
@@ -302,6 +330,14 @@ namespace Kerbcast
         {
             bool was = Active;
             _reservation = held;
+            OnActiveChanged(was);
+        }
+
+        /* For ICommand.KeepHistory: seconds kept beyond the light's own horizon, 0 for none. */
+        internal void SetKeep(double seconds)
+        {
+            bool was = Active;
+            _keepS = seconds;
             OnActiveChanged(was);
         }
 
@@ -406,6 +442,7 @@ namespace Kerbcast
         {
             var t = GetOrCreate(key, ut);
             if (!t.Ended) return t;
+            HoldersChanged();
             _tracks.Remove(key);
             long ghostKey = GhostKeyBase + ++_ghostSeq;
             var ghost = Rekey(t, ghostKey);
@@ -423,7 +460,7 @@ namespace Kerbcast
             {
                 ParentPid = t.ParentPid, EndUt = t.EndUt, EndKind = t.EndKind,
                 MaxSizeM = t.MaxSizeM, EntryCount = t.EntryCount,
-                IsGhost = t.IsGhost, GhostedUt = t.GhostedUt,
+                IsGhost = t.IsGhost, GhostedUt = t.GhostedUt, States = t.States, Seats = t.Seats, Reach = t.Reach,
             };
             n.Chunks.AddRange(t.Chunks);
             n.Compositions.AddRange(t.Compositions);
@@ -525,6 +562,31 @@ namespace Kerbcast
             return added;
         }
 
+        /*
+         * A craft near one that has just taken an entry, sampled after the
+         * gate this tick: an entry of its own once it is more than
+         * TogetherToleranceM from its prediction. The game moves craft in
+         * physics range by steps that leave their conics by up to the
+         * position tolerance, and alike for craft side by side, so entries
+         * taken together keep the record of one beside the other to a few
+         * centimetres, where entries taken apart would let them differ by
+         * the whole tolerance. Returns whether an entry was added.
+         */
+        public bool SampleTogether(long key, in HistoryState now)
+        {
+            var t = Track(key);
+            if (t == null || t.Ended || !t.HasEntries) return false;
+            var last = t.Last;
+            if (now.Body != last.Body || now.Ut - last.Ut < LightHistoryMath.MinIntervalS) return false;
+            var p = LightHistoryMath.Predict(last, Mu(last.Body), now.Ut);
+            if (!((p.Position - now.Position).Magnitude > LightHistoryMath.TogetherToleranceM)) return false;
+            Arrive(now.Ut);
+            Append(t, now.ToEntry(now.Ut - last.Ut > LightHistoryMath.CoastWindowS ? HistoryReason.CoastEnd : HistoryReason.Departure));
+            t.Prev = now;
+            t.HasPrev = true;
+            return true;
+        }
+
         /* A change of body stamped when it happened, which on rails under warp
            can be long before this tick: the state at the change, after the old
            body's last state at the same UT, so no read carries the old conic
@@ -562,6 +624,25 @@ namespace Kerbcast
             t.HasPrev = false;
         }
 
+        /*
+         * The craft's parts changed at `now`, which moves its centre of mass in
+         * one step: the old one is closed at that instant, from the last tick's
+         * sample, and the new one opened at the same UT, so no read slides from
+         * one to the other. Past the gate and its rate cap.
+         */
+        public void PartsChanged(long key, in HistoryState now)
+        {
+            Arrive(now.Ut);
+            var t = Live(key, now.Ut);
+            if (t.HasEntries && t.HasPrev && t.Prev.Ut > t.Last.Ut && t.Prev.Ut < now.Ut && t.Prev.Body == t.Last.Body && now.Body == t.Last.Body)
+                Append(t, LightHistoryMath.Predict(t.Prev.ToEntry(HistoryReason.Departure), Mu(t.Prev.Body), now.Ut).ToEntry(HistoryReason.Departure));
+            else if (t.HasEntries && t.Last.Ut >= now.Ut && t.Last.Body == now.Body)
+                RemoveLastEntry(t);
+            if (t.HasEntries && t.Last.Body != now.Body) ChangeBody(t, now);
+            else Append(t, now.ToEntry(t.HasEntries ? HistoryReason.Split : HistoryReason.Start));
+            t.HasPrev = false;
+        }
+
         public bool LastBody(long key, out int body)
         {
             var t = Track(key);
@@ -575,8 +656,9 @@ namespace Kerbcast
         {
             Arrive(ut);
             var t = Live(CraftKey(pid), ut);
-            var c = new Composition { Ut = ut, Parts = parts ?? new PartRecord[0], ComX = comX, ComY = comY, ComZ = comZ };
-            c.SizeM = Composition.Size(c.Parts, comX, comY, comZ);
+            var c = new Composition { Ut = ut, Parts = parts ?? new PartRecord[0], ComX = comX, ComY = comY, ComZ = comZ, Reach = t.Reach };
+            c.SizeM = Composition.Size(c.Parts, comX, comY, comZ, t.Reach);
+            var before = t.Compositions.Count > 0 ? t.Compositions[t.Compositions.Count - 1].Parts : null;
             if (t.Compositions.Count > 0)
             {
                 var last = t.Compositions[t.Compositions.Count - 1];
@@ -592,8 +674,10 @@ namespace Kerbcast
                 }
             }
             t.Compositions.Add(c);
+            HoldersChanged();
             _bytes += CompositionBytes + (long)c.Parts.Length * PartBytes;
             if (c.SizeM > t.MaxSizeM) t.MaxSizeM = c.SizeM;
+            CarryStates(t, before, c.Parts, ut);
             CheckCap();
             return true;
         }
@@ -611,8 +695,9 @@ namespace Kerbcast
             if (t == null || t.Ended || t.Compositions.Count == 0) return false;
             var last = t.Compositions[t.Compositions.Count - 1];
             float dx = comX - last.ComX, dy = comY - last.ComY, dz = comZ - last.ComZ;
-            if (dx * dx + dy * dy + dz * dz <= ComToleranceM * ComToleranceM) return false;
-            float size = Composition.Size(last.Parts, comX, comY, comZ);
+            float tolerance = t.HasEntries && t.Last.Kind == HistoryKind.Surface ? SurfaceComToleranceM : ComToleranceM;
+            if (dx * dx + dy * dy + dz * dz <= tolerance * tolerance) return false;
+            float size = Composition.Size(last.Parts, comX, comY, comZ, t.Reach);
             if (last.Ut >= ut)
             {
                 last.ComX = comX;
@@ -624,11 +709,130 @@ namespace Kerbcast
                 t.MaxSizeM = max;
                 return true;
             }
-            t.Compositions.Add(new Composition { Ut = ut, Parts = last.Parts, ComX = comX, ComY = comY, ComZ = comZ, SizeM = size });
+            HoldersChanged();
+            t.Compositions.Add(new Composition { Ut = ut, Parts = last.Parts, ComX = comX, ComY = comY, ComZ = comZ, SizeM = size, Reach = t.Reach });
             _bytes += CompositionBytes;
             if (size > t.MaxSizeM) t.MaxSizeM = size;
             CheckCap();
             return true;
+        }
+
+        /*
+         * A module of one of the craft's parts at `ut`, in the terms of its
+         * channel. `jump` for a state that changes at once. A craft with no
+         * history yet, or one that has ended, keeps nothing.
+         */
+        public void ObservePartState(uint pid, uint part, byte module, StateChannel channel, float value, bool jump, double ut)
+        {
+            Arrive(ut);
+            var t = Track(CraftKey(pid));
+            if (t == null || t.Ended || !Finite(value)) return;
+            AddState(t, part, module, channel, value, jump, ut);
+            CheckCap();
+        }
+
+        private void AddState(HistoryTrack t, uint part, byte module, StateChannel channel, float value, bool jump, double ut)
+        {
+            if (t.States == null)
+            {
+                t.States = new PartStateHistory();
+                _bytes += StatesBytes;
+            }
+            _bytes += t.States.Observe(part, module, channel, value, jump, ut);
+            if (channel == StateChannel.ClampHeight) Stretch(t, part, value);
+        }
+
+        /*
+         * Craft `pid`'s crew at `ut`, a kerbal to a seat: kept only when it
+         * differs from the crew on record then. `seats` is put in order here.
+         * A craft with no history yet, or one that has ended, keeps nothing.
+         */
+        public void ObserveCrew(uint pid, double ut, List<SeatRecord> seats)
+        {
+            Arrive(ut);
+            var t = Track(CraftKey(pid));
+            if (t == null || t.Ended || seats == null) return;
+            seats.Sort(SeatHistory.Order);
+            if (t.Seats == null)
+            {
+                t.Seats = new SeatHistory();
+                _bytes += SeatsBytes;
+            }
+            long added = t.Seats.Observe(ut, seats);
+            if (added == 0) return;
+            HoldersChanged();
+            _bytes += added;
+            CheckCap();
+        }
+
+        /*
+         * Whether kerbal `kerbal` sat in a seat of any craft at `ut`, and which
+         * craft it was in (`craft`, 0 for none): the craft of its seat, or
+         * when on foot (EVA, an external seat) the craft it was on foot in. It
+         * was not seated only when every craft the ring holds at that instant
+         * has its crew on record then and none seats it; with no answer
+         * `craft` is 0.
+         */
+        public SeatAnswer SeatAt(string kerbal, double ut, out uint craft)
+        {
+            craft = 0;
+            if (string.IsNullOrEmpty(kerbal) || double.IsNaN(ut) || ut < FloorUt) return SeatAnswer.NoRecord;
+            bool any = false, unknown = false;
+            uint onFoot = 0;
+            foreach (var t in _tracks.Values)
+            {
+                if (t.IsBody || !t.HasEntries || ut < t.StartUt || ut > t.EndUt) continue;
+                any = true;
+                var crew = t.Seats?.At(ut);
+                if (crew == null) { unknown = true; continue; }
+                var seat = crew.Find(kerbal);
+                if (seat == null) continue;
+                if (seat == SeatRecord.OnFoot)
+                {
+                    onFoot = t.Pid;
+                    continue;
+                }
+                craft = t.Pid;
+                return SeatAnswer.Seated;
+            }
+            if (!any || unknown) return SeatAnswer.NoRecord;
+            craft = onFoot;
+            return SeatAnswer.NotSeated;
+        }
+
+        /*
+         * Part `part` reaches `metres` further than its model: every record
+         * of the track that has it is sized again, so the cull and the
+         * stand-ins' bounds take the stretch without a model being built.
+         * Only ever grows, as a clamp's girder keeps its length.
+         */
+        private static void Stretch(HistoryTrack t, uint part, float metres)
+        {
+            if (!(metres > 0) || float.IsInfinity(metres)) return;
+            if (t.Reach != null && t.Reach.TryGetValue(part, out float had) && had >= metres) return;
+            if (t.Reach == null) t.Reach = new Dictionary<uint, float>();
+            t.Reach[part] = metres;
+            float max = 0;
+            foreach (var c in t.Compositions)
+            {
+                c.Reach = t.Reach;
+                c.SizeM = Composition.Size(c.Parts, c.ComX, c.ComY, c.ComZ, t.Reach);
+                max = Math.Max(max, c.SizeM);
+            }
+            t.MaxSizeM = max;
+        }
+
+        /* The reach of every stretched part a loaded track's states hold. */
+        private static void Restretch(HistoryTrack t)
+        {
+            if (t.States == null) return;
+            foreach (var kv in t.States.Lines)
+            {
+                if (PartStateHistory.ChannelOf(kv.Key) != StateChannel.ClampHeight) continue;
+                float most = 0;
+                for (int i = 0; i < kv.Value.Count; i++) most = Math.Max(most, kv.Value.ValueAt(i, 0));
+                Stretch(t, PartStateHistory.PartOf(kv.Key), most);
+            }
         }
 
         /* A record's memory, its parts counted once while they are shared with the record before. */
@@ -728,6 +932,7 @@ namespace Kerbcast
 
         private void AddEvent(HistoryTrack t, double ut, IdentityKind kind, uint other)
         {
+            HoldersChanged();
             if (t.Events.Count > 0)
             {
                 var last = t.Events[t.Events.Count - 1];
@@ -750,6 +955,7 @@ namespace Kerbcast
             HistoryEntry prev = default;
             bool hasPrev = t.HasEntries;
             if (hasPrev) prev = t.Last;
+            else HoldersChanged();
             var chunk = t.Chunks.Count > 0 ? t.Chunks[t.Chunks.Count - 1] : null;
             if (chunk == null || chunk.Full)
             {
@@ -815,6 +1021,26 @@ namespace Kerbcast
            starts, before the ring's floor, or after it ended. */
         public bool TryStateAt(uint pid, double ut, out HistoryState state) => TryStateAt(TrackFor(pid, ut), ut, out state);
 
+        /*
+         * TryStateAt with the velocity blended straight between the recorded
+         * velocities either side of `ut`, rather than read off the slope of the
+         * path through the recorded places, which magnifies any small error in
+         * a place into a large swing of velocity mid-span.
+         */
+        public bool TryMotionAt(uint pid, double ut, out HistoryState state)
+        {
+            var t = TrackFor(pid, ut);
+            if (!TryStateAt(t, ut, out state) || !t.Find(ut, out int c, out int i)) return false;
+            var e = t.Chunks[c].Items[i];
+            if (t.Next(c, i, out var next) && LightHistoryMath.Hermite(e, next))
+            {
+                double h = next.Ut - e.Ut;
+                double s = h > 0 ? (ut - e.Ut) / h : 0;
+                state.Velocity = e.Velocity + (next.Velocity - e.Velocity) * s;
+            }
+            return true;
+        }
+
         /* A body about its parent, while its track covers `ut`: false for a body on its Kepler path. */
         public bool TryBodyStateAt(int body, double ut, out HistoryState state) => TryStateAt(Track(BodyKey(body)), ut, out state);
 
@@ -834,11 +1060,13 @@ namespace Kerbcast
         public Composition CompositionAt(HistoryTrack t, double ut)
         {
             if (t == null || ut < FloorUt) return null;
+            int lo = 0, hi = t.Compositions.Count - 1;
             Composition found = null;
-            foreach (var c in t.Compositions)
+            while (lo <= hi)
             {
-                if (c.Ut > ut) break;
-                found = c;
+                int mid = (lo + hi) >> 1;
+                if (t.Compositions[mid].Ut <= ut) { found = t.Compositions[mid]; lo = mid + 1; }
+                else hi = mid - 1;
             }
             return found;
         }
@@ -942,16 +1170,21 @@ namespace Kerbcast
         /*
          * Drop what no lens can need: everything before now minus the horizon,
          * and more, oldest first, while the ring is over its memory cap. Only
-         * the cap applies before the bodies are known, when the horizon is not.
+         * the cap applies before the bodies are known, when the horizon is not,
+         * and while a loaded save's history is held.
          */
         public void Trim(double nowUt)
         {
             Arrive(nowUt);
-            if (HorizonKnown) TrimTo(Math.Max(FloorUt, nowUt - HorizonS));
+            if (HorizonKnown)
+            {
+                TrimTo(Math.Max(FloorUt, nowUt - HorizonS));
+                Aims.Trim(nowUt - HorizonS);
+            }
             if (_bytes > MemoryCapBytes) TrimToCap();
         }
 
-        private bool HorizonKnown => SystemDiameterM > 0;
+        private bool HorizonKnown => SystemDiameterM > 0 && !HoldingRestored;
 
         private void CheckCap()
         {
@@ -991,6 +1224,10 @@ namespace Kerbcast
                 for (int i = Math.Max(0, t.Chunks.Count - 2); i < t.Chunks.Count; i++)
                     b += ChunkBytes + (long)t.Chunks[i].Items.Length * EntryBytes;
                 if (t.Compositions.Count > 0) b += CompositionBytes + (long)t.Compositions[t.Compositions.Count - 1].Parts.Length * PartBytes;
+                if (t.States != null)
+                    b += StatesBytes + (long)t.States.Lines.Count * (PartStateHistory.LineBytes + 2 * PartStateHistory.CornerBytes);
+                if (t.Seats != null && t.Seats.Records.Count > 0)
+                    b += SeatsBytes + SeatHistory.CostOf(t.Seats.Records[t.Seats.Records.Count - 1]);
             }
             return b;
         }
@@ -1006,6 +1243,7 @@ namespace Kerbcast
         private void TrimTo(double floor)
         {
             if (!(floor > FloorUt)) return;
+            HoldersChanged();
             FloorUt = Math.Min(floor, _latestUt);
             _scratch.Clear();
             foreach (var kv in _tracks)
@@ -1032,6 +1270,12 @@ namespace Kerbcast
                     foreach (var c in t.Compositions) size = Math.Max(size, c.SizeM);
                     t.MaxSizeM = size;
                 }
+                if (t.States != null)
+                {
+                    t.States.Trim(FloorUt);
+                    if (n > 0) t.States.Forget(PartsOf(t), FloorUt);
+                }
+                t.Seats?.Trim(FloorUt);
                 int ev = 0;
                 while (ev < t.Events.Count && t.Events[ev].Ut < FloorUt) ev++;
                 if (ev > 0) t.Events.RemoveRange(0, ev);
@@ -1041,6 +1285,20 @@ namespace Kerbcast
             }
             foreach (var k in _scratch) RemoveTrack(k);
             Recount();
+        }
+
+        /* Every part the track still has in a record. */
+        private HashSet<uint> PartsOf(HistoryTrack t)
+        {
+            _partScratch.Clear();
+            PartRecord[] last = null;
+            foreach (var c in t.Compositions)
+            {
+                if (ReferenceEquals(c.Parts, last)) continue;
+                last = c.Parts;
+                foreach (var p in last) _partScratch.Add(p.Pid);
+            }
+            return _partScratch;
         }
 
         private void RemoveTrack(long key)
@@ -1070,6 +1328,8 @@ namespace Kerbcast
                 b += TrackBytes + (long)t.Events.Count * EventBytes;
                 foreach (var c in t.Chunks) b += ChunkBytes + (long)c.Items.Length * EntryBytes;
                 for (int i = 0; i < t.Compositions.Count; i++) b += CompositionCost(t, i);
+                if (t.States != null) b += StatesBytes + t.States.Bytes;
+                if (t.Seats != null) b += SeatsBytes + t.Seats.Bytes;
             }
             _bytes = b;
         }
@@ -1079,11 +1339,20 @@ namespace Kerbcast
         {
             if (!(ut < _latestUt)) return;
             Generation++;
+            HoldersChanged();
+            Aims.Rewind(ut);
             _scratch.Clear();
             foreach (var kv in _tracks)
             {
                 var t = kv.Value;
                 Truncate(t, ut);
+                t.States?.Rewind(ut);
+                if (t.Seats != null)
+                {
+                    t.Seats.Rewind(ut);
+                    /* Its crew is looked at again, as for a craft never seen. */
+                    if (t.Seats.Records.Count == 0) t.Seats = null;
+                }
                 int c = t.Compositions.Count;
                 while (c > 0 && t.Compositions[c - 1].Ut > ut) c--;
                 if (c < t.Compositions.Count) t.Compositions.RemoveRange(c, t.Compositions.Count - c);
@@ -1183,15 +1452,18 @@ namespace Kerbcast
         private void ClearHistory()
         {
             Generation++;
+            HoldersChanged();
             foreach (var t in _tracks.Values)
                 foreach (var c in t.Chunks) Release(c);
             _tracks.Clear();
             _ghosts.Clear();
+            Aims.Clear();
             _bytes = 0;
             _capBlockedAt = -1;
             _latestUt = double.NegativeInfinity;
             FloorUt = double.NegativeInfinity;
             RestoredUt = null;
+            HoldingRestored = false;
         }
     }
 }

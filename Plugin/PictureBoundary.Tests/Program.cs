@@ -527,5 +527,135 @@ bool Near(DVec3 a, DVec3 b, double tol) => (a - b).Magnitude <= tol;
     Check(AerialFog.TryAt(R + 1e9, R, Depth, Falloff, out _, out var farDensity) && farDensity == 0f, "aerial fog: from far off the air at the eye is none");
 }
 
+/* ---- past haze: stock's terrain fog laid on the ground drawn for the past ---- */
+{
+    const double R = 600000;
+    /* Kerbin-like air: globalDensity -1e-5, and density at the viewer falling e-fold every 22 km. */
+    double PerMetre(double altitudeM) => 1e-5 * Math.Exp(-6.75 * altitudeM / 150000);
+
+    Check(AerialFog.Share(1e-5, 0) == 0 && Math.Abs(AerialFog.Share(1e-5, 100000) - (1 - Math.Exp(-1))) < 1e-12, "haze: stock's share is 1 - exp(-k d)");
+    Check(AerialFog.Share(1e-5, 1e-3) > 0 && AerialFog.Share(0, 50000) == 0 && AerialFog.Share(-1e-5, 50000) == 0, "haze: tiny depths still fog a little, and no air or a sign the wrong way fogs nothing");
+
+    bool close = true, betterThanMean = true, horizonClose = true, notSaturated = true;
+    foreach (double h in new[] { 70.0, 1000, 8320, 11290, 30000, 60000, 100000, 150000 })
+    {
+        double k = PerMetre(h);
+        Check(AerialFog.LinearEnd(k, h, R, out double end), $"haze: a linear fog stands for stock's at {h:F0} m");
+        double horizon = Math.Sqrt(h * (2 * R + h)), mean = Math.Sqrt(h * horizon);
+        double meanEnd = mean / AerialFog.Share(k, mean);
+        double miss = AerialFog.LinearMiss(k, h, horizon, end);
+        close &= miss < 0.04;
+        betterThanMean &= miss <= AerialFog.LinearMiss(k, h, horizon, meanEnd) + 1e-9;
+        horizonClose &= Math.Abs(Math.Min(1, horizon / end) - AerialFog.Share(k, horizon)) < 0.04;
+        notSaturated &= end > horizon;
+    }
+    Check(close, "haze: from any height its share is within 0.04 of stock's at every depth from straight down to the horizon");
+    Check(betterThanMean, "haze: never further from stock's than a line agreeing at the mean of the depths below and to the horizon");
+    Check(horizonClose, "haze: at the horizon within 0.04 of stock's");
+    Check(notSaturated, "haze: the ground short of the horizon is never fogged solid");
+
+    /* Kerbin's planet fade as the Deck logged it: _PlanetOpacity@20000-120000:0->1, terrain shader quality 0. */
+    double Fade(double h, int quality = 0) => AerialFog.PlanetFade(h, 20000, 120000, 0, 1, -1, -1, quality);
+    Check(Fade(0) == 0 && Fade(10000) == 0 && Fade(20000) == 0, "planet fade: up to 20 km it gives the start value");
+    Check(Math.Abs(Fade(30000) - 0.1) < 1e-6 && Math.Abs(Fade(45000) - 0.25) < 1e-6 && Math.Abs(Fade(60706) - 0.40706) < 1e-6,
+        "planet fade: between 20 and 120 km it grows in step with height (0.1 at 30 km, 0.41 at 60.7 km)");
+    Check(Fade(120000) == 1 && Fade(200000) == 1, "planet fade: from 120 km it gives the end value");
+    Check(AerialFog.PlanetFade(50000, 20000, 120000, 0, 1, 40000, 80000, 2) == 0.25 && AerialFog.PlanetFade(50000, 20000, 120000, 0, 1, 40000, 80000, 1) == 0.3f,
+        "planet fade: the high quality shader's altitudes count only at shader quality 2 and up");
+    Check(Math.Abs(AerialFog.PlanetFade(70000, 20000, 120000, 1, 0, -1, -1, 0) - 0.5) < 1e-6 && AerialFog.PlanetFade(10000, 20000, 120000, 1, 0, -1, -1, 0) == 1,
+        "planet fade: between its ends stock takes the share of the way through whatever the two values, as DoFade does");
+
+    /* Kerbin's air at 11.3 km as the Deck logged it: the old fit ended at 185 km, fogging everything past it solid where stock gives 0.51 at the horizon. */
+    Check(AerialFog.LinearEnd(6.017e-6, 11290, R, out double tenKm) && tenKm > 200000 && tenKm < 240000,
+        $"haze: at 11.3 km the fog ends past the 117 km horizon, near 220 km ({tenKm:F0} m)");
+
+    double last = double.NaN, worst = 0;
+    for (double h = 0; h <= 160000; h += 100)
+    {
+        AerialFog.LinearEnd(PerMetre(h), h, R, out double end);
+        double atNadir = Math.Max(h, 1) / end;
+        if (!double.IsNaN(last)) worst = Math.Max(worst, Math.Abs(atNadir - last));
+        last = atNadir;
+    }
+    Check(worst < 0.002, $"haze: the ground below changes smoothly as the lens climbs, no step anywhere to 160 km (largest change per 100 m {worst:F5})");
+
+    Check(!AerialFog.LinearEnd(0, 10000, R, out _) && !AerialFog.LinearEnd(-1e-5, 10000, R, out _) && !AerialFog.LinearEnd(1e-5, double.NaN, R, out _),
+        "haze: none without air or a readable height");
+    Check(AerialFog.LinearEnd(1e-5, -200, R, out double under) && AerialFog.LinearEnd(1e-5, 1, R, out double justAbove) && under == justAbove && Math.Abs(under - 1 / 1e-5) < 1000,
+        "haze: below sea level the lens is taken as just above it");
+
+    bool glMatches = true, otherMatches = true;
+    foreach (var (n, f) in new[] { (0.21, 750.0), (750.0, 3e7), (1.0, 1e9) })
+    {
+        double endM = 170000;
+        bool gl = AerialFog.ClipFog(0, endM, n, f, true, out float gs, out float ge);
+        bool other = AerialFog.ClipFog(0, endM, n, f, false, out float ds, out float de);
+        Check(gl && other, $"haze: fog for clip planes {n} to {f}");
+        foreach (double d in new[] { n * 2, 5000.0, 50000.0, 150000.0 })
+        {
+            if (d >= f) continue;
+            double glZ = (f + n) / (f - n) * d - 2 * f * n / (f - n);
+            double otherZ = (d - n) * f / (f - n);
+            glMatches &= Math.Abs((glZ - gs) / (ge - gs) - d / endM) < 1e-4;
+            otherMatches &= Math.Abs((otherZ - ds) / (de - ds) - d / endM) < 1e-4;
+        }
+    }
+    Check(glMatches, "haze: on OpenGL, the fog Unity works out from clip depth is the share along the view");
+    Check(otherMatches, "haze: and on the others, whose clip depth starts at the near plane");
+    Check(!AerialFog.ClipFog(0, 1000, 0, 100, true, out _, out _) && !AerialFog.ClipFog(0, 1000, 10, 5, true, out _, out _), "haze: no fog for planes that make no camera");
+
+    var ramp = (0.5, 0.6, 0.8);
+    var noon = AerialFog.Lit(ramp, (1.0, 1.0, 1.0), 1, (0.2, 0.2, 0.2));
+    Check(Math.Abs(noon.R - 0.6) < 1e-12 && Math.Abs(noon.B - 0.96) < 1e-12, "haze: at noon the fog is the ramp's colour in full sun and the ambient light");
+    var night = AerialFog.Lit(ramp, (1.0, 1.0, 1.0), -0.5, (0.1, 0.1, 0.1));
+    Check(Math.Abs(night.G - 0.06) < 1e-12, "haze: by night only the ambient light lights it");
+    var dusk = AerialFog.Lit(ramp, (1.0, 1.0, 1.0), 0.2, (0.0, 0.0, 0.0));
+    Check(Math.Abs(dusk.B - 0.16) < 1e-12 && AerialFog.Lit(ramp, (1.0, 1.0, 1.0), double.NaN, (0.0, 0.0, 0.0)).R == 0, "haze: at dusk it dims with the Sun's height, and with no Sun known it is unlit");
+
+    /* Two texels across, one up: red on the left, blue on the right. */
+    var texels = new float[] { 1, 0, 0, 0, 0, 1 };
+    var mid = AerialFog.Sample(texels, 2, 1, 0.5, 0.75, RampWrap.Clamp, RampWrap.Clamp);
+    Check(Math.Abs(mid.R - 0.5) < 1e-12 && Math.Abs(mid.B - 0.5) < 1e-12, "ramp: halfway between two texel centres is half of each");
+    var left = AerialFog.Sample(texels, 2, 1, 0.25, 0.75, RampWrap.Clamp, RampWrap.Clamp);
+    Check(left.R == 1 && left.B == 0, "ramp: a texel's centre is that texel");
+    var clamped = AerialFog.Sample(texels, 2, 1, -1, 0.75, RampWrap.Clamp, RampWrap.Clamp);
+    Check(clamped.R == 1 && clamped.B == 0, "ramp: clamped, stock's noon reading of minus one is the left edge");
+    var wrapped = AerialFog.Sample(texels, 2, 1, -0.75, 0.75, RampWrap.Repeat, RampWrap.Clamp);
+    var same = AerialFog.Sample(texels, 2, 1, 0.25, 0.75, RampWrap.Repeat, RampWrap.Clamp);
+    Check(wrapped == same, "ramp: repeated, minus three quarters reads as a quarter");
+    var edge = AerialFog.Sample(texels, 2, 1, 0, 0.75, RampWrap.Repeat, RampWrap.Clamp);
+    Check(Math.Abs(edge.R - 0.5) < 1e-12, "ramp: repeated, the left edge blends with the right");
+    var mirrored = AerialFog.Sample(texels, 2, 1, -0.25, 0.75, RampWrap.Mirror, RampWrap.Clamp);
+    Check(mirrored.R == 1 && mirrored.B == 0, "ramp: mirrored, just left of the edge reads the left texel again");
+    Check(AerialFog.Sample(texels, 3, 1, 0.5, 0.5, RampWrap.Clamp, RampWrap.Clamp) == (0, 0, 0) && AerialFog.Sample(null, 1, 1, 0, 0, RampWrap.Clamp, RampWrap.Clamp) == (0, 0, 0),
+        "ramp: texels that do not fill the size read as black");
+}
+
+/* ---- the sea seen from a lens under it ---- */
+{
+    Check(WaterFog.Under(true, -0.01) && WaterFog.Under(true, -50), "water: a lens below sea level over an ocean is under the sea");
+    Check(!WaterFog.Under(true, 0) && !WaterFog.Under(true, 20), "water: at or above sea level it is dry, as stock judges its own camera");
+    Check(!WaterFog.Under(false, -50), "water: below the datum of a body with no ocean it is dry");
+    Check(!WaterFog.Under(true, double.NaN), "water: an unreadable height is dry");
+
+    /* Kerbin's ocean fog depth is stock's default 1000 m. */
+    const float Recip = 0.001f;
+    Check(WaterFog.SkyDepth(-5, Recip) == 0f && WaterFog.SkyDepth(0, Recip) == 0f, "water: the sky shell has no depth at or above the surface");
+    Check(WaterFog.SkyDepth(20, Recip) == 20f * Recip && WaterFog.SkyDepth(50, Recip) == 50f * Recip, "water: the sky shell's depth is the share of the ocean fog depth, in stock's float steps");
+    Check(WaterFog.SkyDepth(5000, Recip) == 1f, "water: past the ocean fog depth the sky shell is all sea");
+
+    /* Stock's defaults: 0.95 of the fog colour by 100 m. */
+    Check(WaterFog.LinearEnd(0.01f, 0.95f, out double end) && Math.Abs(end - 100 / 0.95) < 1e-3, $"water: the line ends just past 100 m ({end:F2} m)");
+    double Stock(double d) => 0.95 * Math.Min(1, d * 0.01f);
+    double Line(double d) => Math.Min(1, d / end);
+    bool agrees = true;
+    for (double d = 0; d <= 100; d += 0.5) agrees &= Math.Abs(Stock(d) - Line(d)) < 1e-6;
+    Check(agrees, "water: from the lens to 100 m the line fades exactly as stock's part shaders do");
+    Check(Line(200) - Stock(200) <= 0.05 + 1e-9, "water: beyond, the line is at most the last 5% fogged where stock keeps a trace of the colour");
+    Check(!WaterFog.LinearEnd(0f, 0.95f, out _) && !WaterFog.LinearEnd(0.01f, 0f, out _) && !WaterFog.LinearEnd(float.NaN, 0.95f, out _),
+        "water: no distance scale or no fog is no fog");
+    Check(WaterFog.LinearEnd(0.01f, 2f, out double capped) && Math.Abs(capped - 100) < 1e-3, "water: a fog over 1 is all fog at its distance, not sooner");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

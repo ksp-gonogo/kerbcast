@@ -102,6 +102,41 @@ namespace Kerbcast.Api
             $"Optics(resolution={ResolutionArcsec}, seeing={SeeingArcsec}, airmassPower={SeeingAirmassPower}, hold={BrightnessHold}, daySky={DaySkyStrength})";
     }
 
+    /**
+     * <summary>
+     * Which game instant a part camera shows, as a moving clock: at game time <c>now</c> the camera shows the lowest
+     * of <c>ShownUt + Rate * (now - AtUt)</c>, <see cref="NotAfterUt"/> and <c>now</c> itself. See
+     * <see cref="ICommand.SetShownTime"/>. Added in API 1.6.
+     * </summary>
+     */
+    public sealed class ShownTime
+    {
+        /** <summary>The game time (UT) at which the camera shows <see cref="ShownUt"/>.</summary> */
+        public double AtUt { get; set; }
+
+        /** <summary>The instant (UT) shown at <see cref="AtUt"/>.</summary> */
+        public double ShownUt { get; set; }
+
+        /** <summary>Shown seconds per game second, 0 or more: 1 plays at normal speed, 0 holds one instant.</summary> */
+        public double Rate { get; set; } = 1;
+
+        /** <summary>The latest instant (UT) this clock may reach, where it stops. Positive infinity, the default, for none.</summary> */
+        public double NotAfterUt { get; set; } = double.PositiveInfinity;
+
+        /**
+         * <summary>
+         * Lets the picture jump back in time, once for each call that sets it, and counts a restart in every frame's
+         * metadata so a viewer knows the jump was meant. Set it on the first call for a camera that has been drawing
+         * the present. Without it a camera never goes back: it sends no new frame, however long that takes, until this
+         * clock passes the last instant it drew.
+         * </summary>
+         */
+        public bool Restart { get; set; }
+
+        public override string ToString() =>
+            $"ShownTime({ShownUt} at {AtUt}, rate={Rate}, notAfter={NotAfterUt}{(Restart ? ", restart" : "")})";
+    }
+
     /** <summary>One craft a command feed could watch.</summary> */
     public sealed class CommandTarget
     {

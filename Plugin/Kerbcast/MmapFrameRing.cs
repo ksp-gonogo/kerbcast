@@ -365,5 +365,11 @@ namespace Kerbcast
         public int Length;
         /* The frame's live bound in seconds (CommandCameraMath.LiveLightTimeS); 0 with no light speed, NaN when it could not be read, which a reader takes as unknown and holds the frame. */
         public double LiveLightTimeS;
+        /* The instant the frame shows, when it is not the one it was rendered at; null for the render UT. */
+        public double? ShownUt;
+        /* The live bound of a frame that has its own; null to read the camera's as it is published. */
+        public double? OwnLiveLightTimeS;
+        /* A part camera's frame of the scene as it stands, not to be published once its camera is told to show an earlier instant. */
+        public bool ShowsPresent;
     }
 }

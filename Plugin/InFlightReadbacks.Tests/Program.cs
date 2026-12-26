@@ -34,6 +34,17 @@ void Check(bool cond, string msg)
     Check(t.Width(a) == 768, "and the older one keeps its own");
 }
 
+// --- A present frame in flight when an earlier instant is ordered is dropped, and only that. ---
+{
+    var t = new InFlightReadbacks(2);
+    int a = t.Issue(1, showsPresent: true);
+    int b = t.Issue(2);
+    Check(t.ShowsPresent(a) && !t.ShowsPresent(b), "each readback remembers whether it shows the present");
+    t.Land();
+    t.Land();
+    Check(!t.ShowsPresent(t.Issue(3)), "and a reused slot forgets the one before it");
+}
+
 // --- Oldest first, two in flight, slots reused around the ring. ---
 {
     var t = new InFlightReadbacks(2);

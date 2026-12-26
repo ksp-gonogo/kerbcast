@@ -18,5 +18,6 @@
     <Compile Include="../Kerbcast/CommandVantage.cs" />
     <Compile Include="../Kerbcast/CommandCameraRequests.cs" />
     <Compile Include="../Kerbcast/CommandFrameState.cs" />
+    <Compile Include="../Kerbcast.API/Enums.cs" />
   </ItemGroup>
 </Project>

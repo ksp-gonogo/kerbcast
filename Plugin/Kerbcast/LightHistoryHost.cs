@@ -9,7 +9,7 @@ namespace Kerbcast
        physics tick through the gate and turns KSP's identity events into ring
        events. Lives for the whole game session on a DontDestroyOnLoad object,
        so scene changes keep the ring. Does nothing while the ring is inactive
-       (no reservation and no light speed), so a player with no lock holder
+       (no reservation, no light speed and nobody asking for history), so a player with no lock holder
        pays nothing.
 
        The ring's frame is the world's axes with the planetarium's rotation
@@ -30,14 +30,40 @@ namespace Kerbcast
            its conic it departs from nothing and adds no entries. */
         private const float PackedCheckIntervalS = 0.1f;
         private const double PackedCheckIntervalUt = 60;
+        /* How near an orbit's rebuild UT must be to the last tick's to be taken for it. */
+        private const double TrackedUtSlackS = 1e-4;
+        /* A loaded craft's deploying parts and engines are looked at this often, in real time. */
+        private const float StateIntervalS = 0.25f;
+        /* A centre of mass taken again at rest this far from the recorded one is logged: more than fuel moves it between ticks. */
+        private const float SettleLogM = 0.5f;
 
         internal static LightHistory History { get; } = new LightHistory();
 
-        /* The save holds at most this much history, as base64 text in slices a ConfigNode value carries easily. */
+        /* A mod's request for more history than the picture needs, for the whole process. */
+        internal static HistoryKeep Keep { get; } = new HistoryKeep(seconds =>
+        {
+            History.SetKeep(seconds);
+            if (!(seconds > 0)) KeptCameraStore.Clear();
+        }, History.ReleaseRestored);
+
+        /* How long a part camera stays after its part, in game seconds: as long as a mod asked for the history to reach. 0 for not at all. */
+        internal static double KeptSeconds => Keep.Seconds;
+
+        /* Whether a loaded save's history is still held whole, and the kept cameras saved with it. */
+        internal static bool KeptHeld => History.HoldingRestored;
+
+        /* Whether craft `pid` is `ancestor` or came off it, in one split or several. */
+        internal static bool CameOff(uint pid, uint ancestor) => pid != 0 && (pid == ancestor || History.CameOff(pid, ancestor));
+
+        /* The save holds at most this much history, as base64 text in slices a ConfigNode value carries easily: more while a mod asks for the history to reach further back. */
         private const int SaveCapChars = 4 * 1024 * 1024;
+        private const int KeptSaveCapChars = 32 * 1024 * 1024;
+        private static int SaveCap => Keep.Seconds > 0 || History.HoldingRestored ? KeptSaveCapChars : SaveCapChars;
         private const int SaveSliceChars = 16 * 1024;
         /* Game time that may pass after a load before the history turns on and still keep the save's history. */
         private const double RestoredGraceUt = 1;
+        /* Real seconds in a ready scene a save's history is held whole for a mod to say again how much it wants kept. */
+        private const float RestoredHoldS = 30f;
         /* This session's timeline of the ring: written into every save, and a new one after every load. A
            save carrying the current one was written from this ring since its last load, which already holds
            everything in it, so a scene change does not read it back. */
@@ -45,6 +71,12 @@ namespace Kerbcast
 
         private readonly Dictionary<uint, Vessel> _lastSeen = new Dictionary<uint, Vessel>();
         private readonly Dictionary<uint, PackedDue> _nextPackedCheck = new Dictionary<uint, PackedDue>();
+        /* The loaded craft whose parts are looked at, each with its modules worth looking at. */
+        private readonly Dictionary<uint, WatchedCraft> _watched = new Dictionary<uint, WatchedCraft>();
+        /* Craft outside the scene whose saved part states the ring has: they do not change until the craft loads. */
+        private readonly HashSet<uint> _savedStates = new HashSet<uint>();
+        private long _statesGeneration = -1;
+        private bool _savedStatesTaken;
         private readonly Dictionary<int, BodyTicks> _bodyTicks = new Dictionary<int, BodyTicks>();
         /* Each body's orbit as first seen this session: the Kepler path a body is checked against. */
         private readonly Dictionary<int, Orbit> _firstOrbit = new Dictionary<int, Orbit>();
@@ -52,12 +84,25 @@ namespace Kerbcast
         private readonly List<int> _updateOrder = new List<int>();
         private DQuat[] _writtenUnder = new DQuat[0];
         private DQuat _lastRotation;
+        private double _lastRotationUt;
         private bool _haveLastRotation;
         /* Entries the tolerance gate added for craft on rails: zero while every craft keeps to its conic. */
         private long _packedDepartures;
+        /* Frame shifts too large to be one tick's turn, left unapplied: zero while KSP updates in the order assumed. */
+        private long _rejectedShifts;
         private readonly List<PendingEnd> _pendingRecover = new List<PendingEnd>();
         private readonly System.Random _stagger = new System.Random();
         private readonly HashSet<uint> _dirtyComposition = new HashSet<uint>();
+        /* Craft whose crew the game says changed (a boarding, an EVA, a transfer): looked at on the next tick. */
+        private readonly HashSet<uint> _dirtyCrew = new HashSet<uint>();
+        private readonly List<SeatRecord> _crew = new List<SeatRecord>();
+        /* Craft whose parts changed last tick: KSP may only now have worked out their new centre of mass. */
+        private readonly HashSet<uint> _settling = new HashSet<uint>();
+        /* The loaded craft off rails this tick with their states, and whether any of them took an entry (SampleTogether). */
+        private readonly List<KeyValuePair<long, HistoryState>> _inPhysics = new List<KeyValuePair<long, HistoryState>>();
+        private bool _physicsEntry;
+        private int _togetherEntries;
+        private readonly List<uint> _due = new List<uint>();
         private readonly List<PendingEnd> _pendingDestroy = new List<PendingEnd>();
         private readonly Dictionary<string, float> _partRadius = new Dictionary<string, float>();
         private readonly HashSet<uint> _present = new HashSet<uint>();
@@ -66,6 +111,7 @@ namespace Kerbcast
         private bool _reconcilePending;
         private static string s_gameIdentity;
         private float _trimCooldown;
+        private float _heldFor;
         private float _logCooldown = LogIntervalS;
         private float _nextWarn;
         private int _suppressedWarnings;
@@ -77,6 +123,27 @@ namespace Kerbcast
             public double Ut;
             public int Frame;
             public long Generation;
+        }
+
+        private sealed class WatchedCraft
+        {
+            public Vessel Vessel;
+            public int PartCount;
+            public float Due;
+            /* The next look is the first: what it finds did not come about since the last one. */
+            public bool Fresh;
+            public readonly List<WatchedModule> Modules = new List<WatchedModule>();
+            /* Parts last seen glowing with heat, each owed a record of cooling off. */
+            public HashSet<uint> Hot;
+            /* Parts last seen rimmed as overheating, each owed a record of the rim going. */
+            public HashSet<uint> Edged;
+        }
+
+        private struct WatchedModule
+        {
+            public uint Part;
+            public PartStateModule State;
+            public PartModule Module;
         }
 
         private struct PackedDue
@@ -99,6 +166,7 @@ namespace Kerbcast
         {
             DontDestroyOnLoad(gameObject);
             History.Rewound += OnRewound;
+            History.Aims.Held = id => KeptCameraStore.TryGet(id, out _);
             GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
             GameEvents.onLevelWasLoadedGUIReady.Add(OnLevelReady);
             GameEvents.onGameStatePostLoad.Add(OnGameStatePostLoad);
@@ -107,6 +175,7 @@ namespace Kerbcast
             GameEvents.onVesselLoaded.Add(OnLoaded);
             GameEvents.onVesselUnloaded.Add(OnUnloaded);
             GameEvents.onVesselWasModified.Add(OnModified);
+            GameEvents.onVesselCrewWasModified.Add(OnCrewModified);
             GameEvents.onVesselPersistentIdChanged.Add(OnPersistentIdChanged);
             GameEvents.onCrewBoardVessel.Add(OnBoard);
             GameEvents.onCrewOnEva.Add(OnEva);
@@ -148,6 +217,7 @@ namespace Kerbcast
             GameEvents.onVesselLoaded.Remove(OnLoaded);
             GameEvents.onVesselUnloaded.Remove(OnUnloaded);
             GameEvents.onVesselWasModified.Remove(OnModified);
+            GameEvents.onVesselCrewWasModified.Remove(OnCrewModified);
             GameEvents.onVesselPersistentIdChanged.Remove(OnPersistentIdChanged);
             GameEvents.onCrewBoardVessel.Remove(OnBoard);
             GameEvents.onCrewOnEva.Remove(OnEva);
@@ -223,21 +293,68 @@ namespace Kerbcast
             ObserveBodies(ut, deRot);
             TakeSpins(deRot);
 
+            if (_statesGeneration != History.Generation)
+            {
+                /* The ring was cleared or rewound: what it holds of the parts is looked at afresh. */
+                _statesGeneration = History.Generation;
+                _watched.Clear();
+                _savedStates.Clear();
+            }
+            _savedStatesTaken = false;
+            _inPhysics.Clear();
+            _physicsEntry = false;
+
+            TakeChangedCompositions(ut, deRot);
+            TakeChangedCrews(ut);
+
             var vessels = FlightGlobals.Vessels;
             for (int i = 0; i < vessels.Count; i++)
             {
                 var v = vessels[i];
-                if (v == null || v.state == Vessel.State.DEAD || v.mainBody == null) continue;
+                if (!Recordable(v)) continue;
                 try { SampleVessel(v, ut, deRot, now); }
                 catch (Exception ex) { Warn($"sample of '{v.vesselName}' failed: {ex.Message}"); }
+                try { TakeStates(v, ut, now); }
+                catch (Exception ex) { Warn($"part states of '{v.vesselName}' failed: {ex.Message}"); }
             }
+            if (_physicsEntry && _inPhysics.Count > 1)
+                foreach (var kv in _inPhysics)
+                    if (History.SampleTogether(kv.Key, kv.Value)) _togetherEntries++;
+        }
 
-            if (_dirtyComposition.Count > 0)
+        /* A dead craft KSP keeps for the player to look at has ended: neither its state nor its parts go on the record. */
+        private static bool Recordable(Vessel v) => v != null && v.state != Vessel.State.DEAD && v.mainBody != null;
+
+        /*
+         * The parts of each craft that changed, with an entry at once for its
+         * new centre of mass. Before the tick's samples, which would otherwise
+         * overwrite the last one taken about the old centre of mass.
+         */
+        private void TakeChangedCompositions(double ut, DQuat deRot)
+        {
+            if (_dirtyComposition.Count == 0 && _settling.Count == 0) return;
+            _due.Clear();
+            _due.AddRange(_dirtyComposition);
+            foreach (var pid in _settling) if (!_dirtyComposition.Contains(pid)) _due.Add(pid);
+            _settling.Clear();
+            /* Its modules are looked up again, those of parts that came or went. */
+            foreach (var pid in _dirtyComposition) _watched.Remove(pid);
+            foreach (var pid in _due)
             {
-                foreach (var pid in _dirtyComposition)
-                    if (FlightGlobals.PersistentVesselIds.TryGetValue(pid, out var v) && v != null) TakeComposition(v, ut);
-                _dirtyComposition.Clear();
+                if (!FlightGlobals.PersistentVesselIds.TryGetValue(pid, out var v) || !Recordable(v) || Lingering(v)) continue;
+                try
+                {
+                    bool changed = _dirtyComposition.Contains(pid)
+                        ? TakeComposition(v, ut)
+                        : v.loaded && History.MoveCom(pid, ut, v.localCoM.x, v.localCoM.y, v.localCoM.z);
+                    if (!changed || v.packed) continue;
+                    History.PartsChanged(LightHistory.CraftKey(pid), StateOf(v, ut, deRot));
+                    _physicsEntry = true;
+                    if (_dirtyComposition.Contains(pid)) _settling.Add(pid);
+                }
+                catch (Exception ex) { Warn($"parts of '{v.vesselName}' failed: {ex.Message}"); }
             }
+            _dirtyComposition.Clear();
         }
 
         private void Update()
@@ -259,6 +376,13 @@ namespace Kerbcast
                 }
             }
 
+            if (!History.HoldingRestored) _heldFor = 0;
+            else if (Ready() && (_heldFor += Time.unscaledDeltaTime) > RestoredHoldS)
+            {
+                History.ReleaseRestored();
+                Debug.Log($"{Tag} no mod asked for longer history within {RestoredHoldS:F0} s of the load: the save's history is trimmed to the horizon");
+            }
+
             _trimCooldown -= Time.unscaledDeltaTime;
             if (_trimCooldown <= 0 && Ready())
             {
@@ -271,7 +395,7 @@ namespace Kerbcast
                 _logCooldown = LogIntervalS;
                 Debug.Log($"{Tag} tracks={History.TrackCount} entries={History.EntryTotal} bytes={History.Bytes} "
                     + $"horizon={History.HorizonS:F0}s floor={History.FloorUt:F1} bodiesOffKepler={History.BodiesOffKepler} "
-                    + $"onRailsDepartures={_packedDepartures}");
+                    + $"onRailsDepartures={_packedDepartures} rejectedShifts={_rejectedShifts} togetherEntries={_togetherEntries}");
             }
         }
 
@@ -332,16 +456,225 @@ namespace Kerbcast
                 gated = true;
             }
 
-            bool added = History.Sample(key, StateOf(v, ut, deRot), gated, checkAttitude: !v.packed);
-            /* Fuel moves the centre of mass without any part event; checked only when the gate takes an entry. */
-            if (added && v.loaded && !v.packed)
+            var state = StateOf(v, ut, deRot);
+            bool added = History.Sample(key, state, gated, checkAttitude: !v.packed);
+            /*
+             * Fuel moves the centre of mass without any part event, and a craft
+             * loaded from a save starts from the centre of mass the save holds,
+             * which may be stale: checked when the gate takes an entry, and
+             * every tick between (SettleCom).
+             */
+            if (v.loaded && !v.packed)
             {
-                var com = v.localCoM;
-                History.MoveCom(pid, ut, com.x, com.y, com.z);
+                if (added) History.MoveCom(pid, ut, v.localCoM.x, v.localCoM.y, v.localCoM.z);
+                else added = SettleCom(v, key, state, ut);
+                _inPhysics.Add(new KeyValuePair<long, HistoryState>(key, state));
+                _physicsEntry |= added;
             }
             if (added && v.packed && known) _packedDepartures++;
             var track = History.Track(key);
             if (track != null && track.Compositions.Count == 0) TakeComposition(v, ut);
+            /* A craft new to the record, or whose crew a rewind or an older save left it without, has its crew looked at at once. */
+            if (track != null && track.HasEntries && track.Seats == null && !track.Ended) TakeCrew(v, ut);
+        }
+
+        private void TakeChangedCrews(double ut)
+        {
+            if (_dirtyCrew.Count == 0) return;
+            foreach (var pid in _dirtyCrew)
+            {
+                if (!FlightGlobals.PersistentVesselIds.TryGetValue(pid, out var v) || !Recordable(v) || Lingering(v)) continue;
+                try { TakeCrew(v, ut); }
+                catch (Exception ex) { Warn($"crew of '{v.vesselName}' failed: {ex.Message}"); }
+            }
+            _dirtyCrew.Clear();
+        }
+
+        /*
+         * Who sits in which seat of the craft: a loaded craft's parts, or a
+         * craft outside the scene from its save. A kerbal on EVA, or in an
+         * external seat, is in the craft but sits in no cabin (OnFoot).
+         */
+        private void TakeCrew(Vessel v, double ut)
+        {
+            _crew.Clear();
+            if (v.loaded && v.parts != null)
+            {
+                foreach (var p in v.parts)
+                    if (p != null && p.partInfo != null) AddCrew(p.persistentId, p.partInfo.name, p.protoModuleCrew, v.isEVA);
+            }
+            else if (v.protoVessel?.protoPartSnapshots != null)
+            {
+                foreach (var pps in v.protoVessel.protoPartSnapshots)
+                    if (pps != null) AddCrew(pps.persistentId, pps.partName, pps.protoModuleCrew, v.isEVA);
+            }
+            History.ObserveCrew(v.persistentId, ut, _crew);
+        }
+
+        private void AddCrew(uint part, string partName, List<ProtoCrewMember> crew, bool eva)
+        {
+            if (crew == null || crew.Count == 0) return;
+            bool onFoot = eva || (partName != null && partName.StartsWith("kerbalEVA", StringComparison.Ordinal));
+            foreach (var pcm in crew)
+            {
+                if (pcm == null || string.IsNullOrEmpty(pcm.name)) continue;
+                byte seat = onFoot ? SeatRecord.OnFoot : (byte)Math.Max(0, Math.Min(SeatRecord.OnFoot - 1, pcm.seatIdx));
+                _crew.Add(new SeatRecord { Kerbal = pcm.name, Part = part, Seat = seat });
+            }
+        }
+
+        /*
+         * A craft at rest on the ground, or coasting on its conic, takes no
+         * entries, so the gate never carries its centre of mass: one taken as
+         * a craft is launched or loaded, before KSP has worked out its own
+         * (a save's may be stale), or moved since by fuel burned, would hang
+         * its parts that far from where they are until it next departs.
+         * A change past the tolerance gets an entry of its own, as a change
+         * of parts does. True when it did.
+         */
+        private bool SettleCom(Vessel v, long key, in HistoryState state, double ut)
+        {
+            var t = History.Track(key);
+            if (t == null || t.Compositions.Count == 0) return false;
+            var last = t.Compositions[t.Compositions.Count - 1];
+            var com = v.localCoM;
+            float dx = com.x - last.ComX, dy = com.y - last.ComY, dz = com.z - last.ComZ;
+            if (!History.MoveCom(v.persistentId, ut, com.x, com.y, com.z)) return false;
+            History.PartsChanged(key, state);
+            float moved = Mathf.Sqrt(dx * dx + dy * dy + dz * dz);
+            if (moved > SettleLogM)
+                Debug.Log($"{Tag} '{v.vesselName}' centre of mass taken again{(v.LandedOrSplashed ? " at rest" : "")}, {moved:F2} m from the one recorded");
+            return true;
+        }
+
+        /*
+         * How the craft's parts look and which engines run. Any loaded craft
+         * is looked at, active or not, four times a second; one outside the
+         * scene once, from its save, at most one craft a tick. Only changes
+         * are kept.
+         */
+        private void TakeStates(Vessel v, double ut, float now)
+        {
+            uint pid = v.persistentId;
+            if (!v.loaded)
+            {
+                if (_savedStatesTaken || !_savedStates.Add(pid)) return;
+                _savedStatesTaken = true;
+                _watched.Remove(pid);
+                string failure = PartStates.Observe(History, pid, v.protoVessel, ut);
+                if (failure != null) Warn($"a saved part state of '{v.vesselName}' could not be read, the rest were: {failure}");
+                return;
+            }
+            _savedStates.Remove(pid);
+            if (v.parts == null || v.rootPart == null || !v.rootPart.started) return;
+            if (!_watched.TryGetValue(pid, out var w) || w.Vessel != v || w.PartCount != v.parts.Count)
+            {
+                var hot = w?.Hot;
+                var edged = w?.Edged;
+                _watched[pid] = w = Watch(v, now);
+                w.Hot = hot;
+                w.Edged = edged;
+            }
+            if (now < w.Due) return;
+            /* The first gap is a random part of the interval, so craft do not all fall due on one tick. */
+            w.Due = now + (w.Fresh ? (float)_stagger.NextDouble() : 1f) * StateIntervalS;
+            /* Crew can leave a seat with no event, as when a part breaks off with a kerbal in it. */
+            TakeCrew(v, ut);
+            bool fresh = w.Fresh;
+            w.Fresh = false;
+            for (int i = w.Modules.Count - 1; i >= 0; i--)
+            {
+                var m = w.Modules[i];
+                if (m.Module == null) continue;
+                try { PartStates.Observe(History, pid, m.Part, m.State, m.Module, v.packed, fresh, ut); }
+                catch (Exception ex)
+                {
+                    w.Modules.RemoveAt(i);
+                    Warn($"{m.State.Name} on '{v.vesselName}' could not be read: {ex.Message}");
+                }
+            }
+            TakeHeat(v, w, fresh, ut);
+        }
+
+        /*
+         * Each part's glow with heat, while it has one and once more as it
+         * cools off: a craft that stays cool costs a comparison a part. The
+         * overheating rim the same way, kept only for the craft in control
+         * and only while the game's temperature gauges are set to rim parts,
+         * since nothing else is ever rimmed.
+         */
+        private static void TakeHeat(Vessel v, WatchedCraft w, bool fresh, double ut)
+        {
+            float from = PhysicsGlobals.BlackBodyRadiationMin, to = PhysicsGlobals.BlackBodyRadiationMax;
+            bool rims = v == FlightGlobals.ActiveVessel && (GameSettings.TEMPERATURE_GAUGES_MODE & 2) != 0;
+            bool edges = rims || (w.Edged != null && w.Edged.Count > 0);
+            float threshold = PhysicsGlobals.TemperatureGaugeHighlightThreshold;
+            uint pid = v.persistentId;
+            var parts = v.parts;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var p = parts[i];
+                if (p == null) continue;
+                uint id = p.persistentId;
+                float heat = PartHeat.Of(p.skinTemperature, from, to);
+                if (heat > 0f)
+                {
+                    (w.Hot ?? (w.Hot = new HashSet<uint>())).Add(id);
+                    History.ObservePartState(pid, id, 0, StateChannel.SkinHeat, heat, fresh, ut);
+                }
+                else if (w.Hot != null && w.Hot.Remove(id))
+                    History.ObservePartState(pid, id, 0, StateChannel.SkinHeat, 0f, false, ut);
+
+                if (!edges) continue;
+                /* The game gives a part with no thermal mass no gauge. */
+                float edge = rims && p.thermalMass != 0.0
+                    ? HeatEdge.Of(p.skinTemperature, p.skinMaxTemp, p.temperature, p.maxTemp, threshold * p.edgeHighlightThresholdMult)
+                    : 0f;
+                if (edge > 0f)
+                {
+                    /* The rim comes on at once: none up to now, so nothing before it reads as rimmed. */
+                    bool comes = (w.Edged ?? (w.Edged = new HashSet<uint>())).Add(id);
+                    if (comes) History.ObservePartState(pid, id, 0, StateChannel.HeatEdge, 0f, false, ut);
+                    History.ObservePartState(pid, id, 0, StateChannel.HeatEdge, edge, comes, ut);
+                }
+                else if (w.Edged != null && w.Edged.Remove(id))
+                    History.ObservePartState(pid, id, 0, StateChannel.HeatEdge, 0f, true, ut);
+            }
+        }
+
+        private static WatchedCraft Watch(Vessel v, float now)
+        {
+            var w = new WatchedCraft { Vessel = v, PartCount = v.parts.Count, Due = now, Fresh = true };
+            foreach (var p in v.parts)
+            {
+                if (p == null) continue;
+                foreach (var m in PartStates.Of(p.partInfo))
+                {
+                    /* At its place on the prefab, or the first of its name when mods have moved it. */
+                    PartModule live = m.Index < p.Modules.Count && p.Modules[m.Index].moduleName == m.Name ? p.Modules[m.Index] : p.Modules[m.Name];
+                    if (live != null) w.Modules.Add(new WatchedModule { Part = p.persistentId, State = m, Module = live });
+                }
+            }
+            return w;
+        }
+
+        /*
+         * Where camera `id` points now, shown by the camera object `camera`;
+         * nothing is kept while the ring is off. A camera kept after its part
+         * went is steered over a picture of the past, which is not where it
+         * pointed: its record ends with its part.
+         */
+        internal static void RecordAim(uint id, object camera, float yaw, float pitch, float fov)
+        {
+            if (KeptCameraStore.TryGet(id, out var kept)) History.Aims.EndAt(id, kept.PartEndUt);
+            else if (History.Active && Planetarium.fetch != null) History.Aims.Observe(id, camera, Ut, yaw, pitch, fov);
+        }
+
+        /* The camera object is gone; what it recorded stays. */
+        internal static void EndAim(uint id, object camera)
+        {
+            if (KeptCameraStore.TryGet(id, out var kept)) History.Aims.EndAt(id, kept.PartEndUt);
+            else History.Aims.End(id, camera);
         }
 
         /* Each body's spin in the ring's axes, read every tick since the world's axes turn while inverse rotation is on. */
@@ -358,7 +691,7 @@ namespace Kerbcast
         /* The centre of mass about the root part of a craft not in the scene, as its save holds it. */
         private static Vector3 PackedCoM(Vessel v) => v.protoVessel != null ? v.protoVessel.CoM : v.localCoM;
 
-        private static HistoryState StateOf(Vessel v, double ut, DQuat deRot)
+        private HistoryState StateOf(Vessel v, double ut, DQuat deRot)
         {
             var body = v.mainBody;
             var s = new HistoryState { Ut = ut, Body = body.flightGlobalsIndex };
@@ -379,7 +712,7 @@ namespace Kerbcast
             {
                 var o = v.orbit;
                 s.Kind = HistoryKind.Conic;
-                s.Position = deRot.Rotate(D(o.getRelativePositionAtUT(ut).xzy));
+                s.Position = deRot.Rotate(D(o.getRelativePositionAtUT(ut).xzy)) + TrackedShift(v, deRot);
                 s.Velocity = deRot.Rotate(D(o.getOrbitalVelocityAtUT(ut).xzy));
                 rotation = v.transform.rotation;
                 if (!v.packed && v.ReferenceTransform != null)
@@ -394,6 +727,34 @@ namespace Kerbcast
             }
             s.Attitude = (deRot * Q(rotation)).Normalized;
             return s;
+        }
+
+        /* For a craft off rails whose orbit was rebuilt last tick, the shift that undoes the frame it was rebuilt under. */
+        private DVec3 TrackedShift(Vessel v, DQuat deRot)
+        {
+            var d = v.orbitDriver;
+            if (v.packed || d == null || d.updateMode != OrbitDriver.UpdateMode.TRACK_Phys || !_haveLastRotation
+                || Math.Abs(d.lastTrackUT - _lastRotationUt) > TrackedUtSlackS) return default;
+            var shift = RawTrackedShift(v, deRot, out bool plausible);
+            if (plausible) return shift;
+            _rejectedShifts++;
+            return default;
+        }
+
+        /*
+         * The orbit's read at its rebuild against the position it was rebuilt
+         * from. getRelativePositionAtUT is z up and needs .xzy; orbitDriver.pos
+         * is already in world axes, swizzled back at the end of TrackRigidbody.
+         */
+        private DVec3 RawTrackedShift(Vessel v, DQuat deRot, out bool plausible)
+        {
+            var d = v.orbitDriver;
+            var read = deRot.Rotate(D(v.orbit.getRelativePositionAtUT(d.lastTrackUT).xzy));
+            var shift = TrackedFrame.Shift(read, D(d.pos), _lastRotation.Conjugate);
+            var body = v.mainBody;
+            var spin = body.rotates ? deRot.Rotate(D(body.angularVelocity)) : default;
+            plausible = TrackedFrame.Plausible(shift, spin, read, TimeWarp.fixedDeltaTime);
+            return shift;
         }
 
         /*
@@ -472,6 +833,7 @@ namespace Kerbcast
             }
             var r = Planetarium.Rotation;
             _lastRotation = new DQuat(r.x, r.y, r.z, r.w);
+            _lastRotationUt = Ut;
             _haveLastRotation = true;
         }
 
@@ -551,14 +913,15 @@ namespace Kerbcast
                 if ((!History.Active && !History.RestoredUt.HasValue) || Planetarium.fetch == null) return;
                 double ut = Ut;
                 var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                var bytes = History.Save(ut, SaveCapChars / 4 * 3, out double floor, out int dropped);
+                int cap = SaveCap;
+                var bytes = History.Save(ut, cap / 4 * 3, out double floor, out int dropped);
                 if (bytes == null)
                 {
-                    Debug.LogWarning($"{Tag} history not saved: no single track fits in {SaveCapChars / 1024} KB");
+                    Debug.LogWarning($"{Tag} history not saved: no single track fits in {cap / 1024} KB");
                     return;
                 }
                 if (dropped > 0)
-                    Debug.LogWarning($"{Tag} history saved in part: {dropped} tracks left out to fit {SaveCapChars / 1024} KB, "
+                    Debug.LogWarning($"{Tag} history saved in part: {dropped} tracks left out to fit {cap / 1024} KB, "
                         + "those craft are drawn once their light after the load arrives");
                 string text = LightHistory.ToSaveText(bytes);
                 node.AddValue("ut", ut.ToString("R", inv));
@@ -569,11 +932,85 @@ namespace Kerbcast
                     node.AddValue("d", text.Substring(i, Math.Min(SaveSliceChars, text.Length - i)));
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 Debug.Log($"{Tag} saved {History.TrackCount} tracks, {text.Length / 1024} KB of text, from UT {floor:F1} to {ut:F1} in {ms:F1} ms");
+                SaveKept(node, floor, ut);
             }
             catch (Exception ex)
             {
                 Debug.LogWarning($"{Tag} history save threw, no history saved: {ex}");
             }
+        }
+
+        /*
+         * The kept cameras into the save with the history: those whose part
+         * ended within it, the latest-ended first, at most as many as are
+         * kept. The count is written even when 0, so a load knows the save
+         * had its say.
+         */
+        private static void SaveKept(ConfigNode node, double floor, double ut)
+        {
+            int count = 0;
+            foreach (var r in KeptCameraStore.All())
+            {
+                if (count >= KeptCameras.MaxKept) break;
+                if (r.PartEndUt < floor || r.PartEndUt > ut) continue;
+                /* A kerbal camera under a key of its own, which versions that keep only part cameras pass over. */
+                if (r.Kerbal != null) node.AddValue(KeptCrewKey, LightHistory.ToSaveText(KeptCameraSave.WriteCrew(r)));
+                else if (r.Mount?.Chain != null) node.AddValue(KeptKey, LightHistory.ToSaveText(KeptCameraSave.Write(r)));
+                else continue;
+                count++;
+            }
+            node.AddValue(KeptCountKey, count);
+            if (count > 0) Debug.Log($"{Tag} saved {count} kept camera(s) with the history");
+        }
+
+        private const string KeptKey = "kept";
+        private const string KeptCrewKey = "keptCrew";
+        private const string KeptCountKey = "keptCameras";
+
+        /*
+         * A save's kept cameras, in place of any held now, once its history
+         * is loaded: only those whose part the history can still place, as
+         * the rest could only ever be black. A save with no count is from
+         * before kept cameras were saved and leaves the store as it is.
+         */
+        private static void LoadKept(ConfigNode node, double loadUt)
+        {
+            if (!node.HasValue(KeptCountKey)) return;
+            var records = new List<KeptCameraRecord>();
+            int unread = 0, unreached = 0;
+            foreach (string text in node.GetValues(KeptKey))
+            {
+                KeptCameraRecord r = null;
+                string error = null;
+                try { r = KeptCameraSave.Read(LightHistory.FromSaveText(text), out error); }
+                catch (Exception ex) { error = ex.Message; }
+                if (r == null)
+                {
+                    unread++;
+                    Debug.LogWarning($"{Tag} a kept camera in the save could not be read: {error}");
+                }
+                else if (r.PartEndUt > loadUt || !PastLens.Reaches(History, r.Mount.CraftPersistentId, r.Mount.PartPersistentId, r.PartEndUt)) unreached++;
+                else records.Add(r);
+            }
+            foreach (string text in node.GetValues(KeptCrewKey))
+            {
+                KeptCameraRecord r = null;
+                string error = null;
+                try { r = KeptCameraSave.ReadCrew(LightHistory.FromSaveText(text), out error); }
+                catch (Exception ex) { error = ex.Message; }
+                if (r == null)
+                {
+                    unread++;
+                    Debug.LogWarning($"{Tag} a kept kerbal camera in the save could not be read: {error}");
+                }
+                else if (r.PartEndUt > loadUt || r.PartEndUt < History.FloorUt) unreached++;
+                else records.Add(r);
+            }
+            KeptCameraStore.Restore(CurrentGameIdentity(), records);
+            if (KeptCameraStore.Count > 0 || unread + unreached > 0)
+                Debug.Log($"{Tag} loaded {KeptCameraStore.Count} kept camera(s) with the history"
+                    + (unreached > 0 ? $", {unreached} left out whose part the history no longer holds" : "")
+                    + (unread > 0 ? $", {unread} unreadable" : ""));
         }
 
         /*
@@ -587,6 +1024,7 @@ namespace Kerbcast
         {
             var game = HighLogic.CurrentGame;
             double loadUt = game?.flightState != null ? game.flightState.universalTime : double.NaN;
+            KeptCameraStore.GameLoaded(CurrentGameIdentity());
             try
             {
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
@@ -600,8 +1038,10 @@ namespace Kerbcast
                 if (sameTimeline && long.TryParse(node.GetValue("generation"), System.Globalization.NumberStyles.Integer, inv, out long generation)
                     && History.HoldsSave(generation, floor))
                     return;
-                if (game != null && GameIdentity(game) != s_gameIdentity)
+                KeptCameraStore.TimeWentBack(loadUt);
+                if (game != null && s_gameIdentity != null && GameIdentity(game) != s_gameIdentity)
                 {
+                    Keep.End();
                     History.Clear();
                     s_gameIdentity = GameIdentity(game);
                 }
@@ -623,10 +1063,13 @@ namespace Kerbcast
                 else History.Load(null, loadUt, out _);
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (error != null) Debug.LogWarning($"{Tag} the save's history could not be read ({error}): starting empty at UT {loadUt:F1}");
+                else if (History.LoadNote != null)
+                    Debug.LogWarning($"{Tag} loaded {History.TrackCount} tracks, but not how the parts looked or where the cameras pointed ({History.LoadNote})");
                 else if (bytes == null) Debug.Log($"{Tag} the save has no history: craft show from their past instants after UT {loadUt:F1}");
                 else Debug.Log($"{Tag} loaded {History.TrackCount} tracks, {bytes.Length / 1024} KB, as of UT {loadUt:F1} in {ms:F1} ms");
                 if (error == null && History.UnusableEntries > 0)
                     Debug.LogWarning($"{Tag} left out {History.UnusableEntries} saved state(s) with numbers that were not finite; the rest of the history loaded");
+                LoadKept(node, loadUt);
             }
             catch (Exception ex)
             {
@@ -645,9 +1088,17 @@ namespace Kerbcast
             if (s_gameIdentity != null && identity != s_gameIdentity)
             {
                 Debug.Log($"{Tag} a different game: history cleared");
+                Keep.End();
                 History.Clear();
             }
             s_gameIdentity = identity;
+        }
+
+        /* Which save is being played, or null with none loaded. */
+        internal static string CurrentGameIdentity()
+        {
+            var game = HighLogic.CurrentGame;
+            return game != null ? GameIdentity(game) : null;
         }
 
         private static string GameIdentity(Game game) => HighLogic.SaveFolder + "/" + game.Seed;
@@ -667,7 +1118,8 @@ namespace Kerbcast
             if (ended > 0) Debug.Log($"{Tag} {ended} craft not in the loaded game ended at UT {ut:F1}");
         }
 
-        private void TakeComposition(Vessel v, double ut)
+        /* Whether the craft's part set differs from the last one recorded. */
+        private bool TakeComposition(Vessel v, double ut)
         {
             PartRecord[] parts;
             Vector3 com;
@@ -689,8 +1141,8 @@ namespace Kerbcast
                     parts[i] = Record(pps[i].persistentId, pps[i].partInfo, pps[i].position, pps[i].rotation);
                 com = v.protoVessel.CoM;
             }
-            else return;
-            History.SetComposition(v.persistentId, ut, parts, com.x, com.y, com.z);
+            else return false;
+            return History.SetComposition(v.persistentId, ut, parts, com.x, com.y, com.z);
         }
 
         private PartRecord Record(uint pid, AvailablePart info, Vector3 pos, Quaternion rot) => new PartRecord
@@ -748,7 +1200,15 @@ namespace Kerbcast
 
         private void OnModified(Vessel v)
         {
-            if (v != null && History.Active) _dirtyComposition.Add(v.persistentId);
+            if (v == null || !History.Active) return;
+            _dirtyComposition.Add(v.persistentId);
+            /* A dock moves crew between craft with no crew event of its own. */
+            _dirtyCrew.Add(v.persistentId);
+        }
+
+        private void OnCrewModified(Vessel v)
+        {
+            if (v != null && History.Active) _dirtyCrew.Add(v.persistentId);
         }
 
         /* Fired for a dock or claw merge (absorbed, survivor), and when KSP gives
@@ -825,6 +1285,7 @@ namespace Kerbcast
         {
             _bodyTicks.Clear();
             _nextPackedCheck.Clear();
+            KeptCameraStore.TimeWentBack(ut);
         }
 
         private void OnGameStatePostLoad(ConfigNode node) => _reconcilePending = true;
@@ -834,15 +1295,19 @@ namespace Kerbcast
             _sceneLoading = true;
             _pendingDestroy.Clear();
             _dirtyComposition.Clear();
+            _settling.Clear();
             _lastSeen.Clear();
             _nextPackedCheck.Clear();
             _bodyTicks.Clear();
+            _watched.Clear();
+            _savedStates.Clear();
         }
 
         private void OnLevelReady(GameScenes scene)
         {
             _sceneLoading = false;
             _bodyCount = -1;
+            _heldFor = 0;
             _reconcilePending = true;
             CheckGameIdentity();
             /* The ring reads the reservation itself, so a scene where the cameras are switched off still keeps a save's history. */

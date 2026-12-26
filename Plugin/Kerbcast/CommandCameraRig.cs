@@ -2051,7 +2051,11 @@ namespace Kerbcast
             if (p.StandIn && (_wantModel || _modelShown))
             {
                 EnsureModel(cam);
-                if (ModelMatches()) _drawn.Radius = _standIn.Radius;
+                if (ModelMatches())
+                {
+                    PoseModel();
+                    _drawn.Radius = _standIn.Radius;
+                }
             }
             return p;
         }
@@ -2072,6 +2076,7 @@ namespace Kerbcast
             if (!_modelShown && _standIn != null) _standIn.Place(false, default, Quaternion.identity, 1f);
             if (_modelShown)
             {
+                PoseModel();
                 _drawn.Radius = _standIn.Radius;
                 /* Beyond ModelProxyDistance the model stands in at that
                    distance on the true ray, shrunk by the same ratio: the
@@ -2098,10 +2103,18 @@ namespace Kerbcast
                     at = at - new DVec3(com.x, com.y, com.z);
                 }
                 _standIn.Place(p.Lit && !p.Blocked, at, rotation, (float)p.PlanScale);
+                if (parts != null) _standIn.FaceAir(_drawn.ShownPid, _drawn.ShownUt);
                 NoteModelMode(ut, p.Distance, p.PlanDistance, p.PlanScale);
             }
             /* The pass leaves the subject to the rig only when the rig has something to draw it with. */
             if (p.StandIn && (p.Model ? _modelShown : _marker != null)) _cam.Picture.RigDraws(new RigDrawn(_drawn.PersistentId, _drawn.ShownPast ? _drawn.ShownPid : 0));
+        }
+
+        /* The model's panels, legs, doors and variants as they were at the instant drawn, or as the save has them. */
+        private void PoseModel()
+        {
+            if (_standIn.Parts != null) _standIn.ShowStates(_drawn.ShownPid, _drawn.ShownUt);
+            else _standIn.ShowStates(_drawn.Proto);
         }
 
         /* The model built for the parts shown, else the history's size for them, else a generous guess. */

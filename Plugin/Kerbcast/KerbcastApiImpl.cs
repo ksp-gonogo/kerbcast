@@ -77,6 +77,44 @@ namespace Kerbcast
             return result;
         }
 
+        public IReadOnlyList<CameraView> KeptCameras()
+        {
+            main.Check(nameof(KeptCameras));
+            var result = new List<CameraView>();
+            var cams = KerbcastCore.Instance?.Cameras;
+            if (cams == null) return result;
+            for (int i = 0; i < cams.Count; i++)
+                if (IsPartCamera(cams[i], out var c) && c.IsKept)
+                    result.Add(ToView(c));
+            return result;
+        }
+
+        public IReadOnlyList<CameraView> CrewCameras()
+        {
+            main.Check(nameof(CrewCameras));
+            var result = new List<CameraView>();
+            var cams = KerbcastCore.Instance?.Cameras;
+            if (cams == null) return result;
+            for (int i = 0; i < cams.Count; i++)
+                if (cams[i] is KerbalFaceCamera k) result.Add(ToView(k));
+            return result;
+        }
+
+        static CameraView ToView(KerbalFaceCamera k)
+        {
+            uint craft = k.ShownCraft();
+            return new CameraView
+            {
+                FlightId = k.FlightId,
+                Kind = CameraKind.Kerbal,
+                Name = k.CameraName,
+                VesselPersistentId = craft,
+                VesselId = craft != 0 && VesselIdentity.TryGet(craft, out var id) ? id : Guid.Empty,
+                HasViewers = k.Subscribed,
+                PartEndUt = k.EndUt,
+            };
+        }
+
         public CameraView View(uint flightId)
         {
             main.Check(nameof(View));
@@ -525,19 +563,19 @@ namespace Kerbcast
 
         internal static bool SetFovCore(uint flightId, float fov)
         {
-            var c = Find(flightId); if (c == null) return false; c.SetFov(fov); return true;
+            var c = Find(flightId); if (c == null || c.IsKept) return false; c.SetFov(fov); return true;
         }
 
         internal static bool SetPanCore(uint flightId, float yaw, float pitch)
         {
-            var c = Find(flightId); if (c == null) return false; c.SetPanTarget(yaw, pitch); return true;
+            var c = Find(flightId); if (c == null || c.IsKept) return false; c.SetPanTarget(yaw, pitch); return true;
         }
 
         /* `target` is relative to the camera's craft's centre of mass (kOS's
            TARGET:POSITION frame); the camera aims in world space. */
         internal static bool AimAtCore(uint flightId, Vector3 target)
         {
-            var c = Find(flightId); if (c == null) return false;
+            var c = Find(flightId); if (c == null || c.IsKept) return false;
             var vessel = c.Mount.Vessel;
             Vector3 worldPoint = vessel != null ? (Vector3)vessel.CoM + target : target;
             c.AimAt(worldPoint);
@@ -548,7 +586,7 @@ namespace Kerbcast
         internal static bool SetTrackModeCore(uint flightId, int mode)
         {
             var c = Find(flightId);
-            if (c == null || !(c.SupportsPan && c.SupportsZoom)) return false;
+            if (c == null || c.IsKept || !(c.SupportsPan && c.SupportsZoom)) return false;
             c.RequestTrackMode(mode);
             return true;
         }
@@ -557,6 +595,35 @@ namespace Kerbcast
         {
             var c = Find(flightId);
             return c != null ? c.GetTrackMode() : 0;
+        }
+
+        public ShownTimeResult SetShownTime(uint flightId, ShownTime shown, string owner)
+        {
+            Enter(nameof(SetShownTime), ApiFeature.ShownTime);
+            return KerbcastControl.SetShownTimeCore(flightId, shown, owner);
+        }
+
+        public UndrawnReason DrawableAt(uint flightId, double ut)
+        {
+            Enter(nameof(DrawableAt), ApiFeature.ShownTime);
+            if (double.IsNaN(ut) || Planetarium.fetch == null) return UndrawnReason.Unknown;
+            var kerbal = FindKerbal(flightId);
+            if (kerbal != null)
+            {
+                /* A live kerbal is shown live at the present; a kept one by what the record says of it. */
+                bool present = ut >= Planetarium.GetUniversalTime() - ShownTimes.PresentS;
+                return present && !kerbal.IsKept ? UndrawnReason.None : kerbal.DrawableAt(ut, past: !present);
+            }
+            if (!IsPartCamera(Find(flightId), out var camera)) return UndrawnReason.Unknown;
+            if (ut > camera.PartEndUt) return UndrawnReason.PartAbsent;
+            double now = Planetarium.GetUniversalTime();
+            return ut >= now - ShownTimes.PresentS ? UndrawnReason.None : camera.DrawableAt(ut, now);
+        }
+
+        public bool KeepHistory(double seconds, string owner)
+        {
+            Enter(nameof(KeepHistory), ApiFeature.ShownTime);
+            return KerbcastControl.KeepHistoryCore(seconds, owner);
         }
 
         /* Command feeds are steered through ICommand, never these controls. */
@@ -579,13 +646,24 @@ namespace Kerbcast
             return null;
         }
 
+        static KerbalFaceCamera FindKerbal(uint flightId)
+        {
+            var cams = KerbcastCore.Instance?.Cameras;
+            if (cams == null) return null;
+            for (int i = 0; i < cams.Count; i++)
+                if (cams[i] is KerbalFaceCamera k && k.FlightId == flightId) return k;
+            return null;
+        }
+
         static CameraView ToView(KerbcastCamera c)
         {
             bool command = c.Rig is CommandCameraRig;
             var vessel = command ? null : c.Mount.Vessel;
             var part = c.Mount.OwningPart;
-            Vector3 fwd = c.BoresightWorld;
-            Vector3 pos = c.PositionWorld;
+            /* A kept camera is named by the part and craft it had, and is nowhere now. */
+            var kept = c.KeptData;
+            Vector3 fwd = kept == null ? c.BoresightWorld : Vector3.zero;
+            Vector3 pos = kept == null ? c.PositionWorld : Vector3.zero;
             if (vessel != null) pos -= (Vector3)vessel.CoM;
             var view = new CameraView
             {
@@ -607,12 +685,22 @@ namespace Kerbcast
                 Boresight = new Vec3d(fwd.x, fwd.y, fwd.z),
                 Position = new Vec3d(pos.x, pos.y, pos.z),
                 TrackMode = (TrackMode)c.GetTrackMode(),
+                HasViewers = c.Subscribed,
             };
             if (c.Rig is CommandCameraRig gr && gr.Occluded)
             {
                 view.Occluded = true;
                 view.OccludedSinceUt = gr.OccludedSinceUt;
                 view.Occluder = string.IsNullOrEmpty(gr.Blocker) ? null : gr.Blocker;
+            }
+            if (kept != null)
+            {
+                view.VesselPersistentId = kept.CraftPersistentId;
+                view.VesselId = kept.CraftId;
+                view.PartFlightId = kept.PartFlightId;
+                view.PartPersistentId = kept.PartPersistentId;
+                view.PartEndUt = c.PartEndUt;
+                view.PartDestroyed = c.PartDestroyed;
             }
             ReadDocking(part, view);
             return view;
