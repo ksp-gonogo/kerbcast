@@ -484,15 +484,17 @@ namespace Kerbcast
 
         /*
          * Gives the whole ground the terrain's own look while a lens at `lens`
-         * is low enough that stock draws its terrain whole, and the setting
-         * allows it, and the scaled look past the finest tiles otherwise. A
+         * is low enough that stock draws any of its terrain, and the setting
+         * allows it, and the scaled look past the finest tiles otherwise.
+         * Within the planet fade the terrain's material is faded as stock
+         * fades it (FollowTerrain), over the body's sphere drawn behind. A
          * change has the tiles built again a slice at a time, each drawn as
          * it was until it is.
          */
         private void FollowLook(CelestialBody body, Vector3d lens)
         {
             if (_terrainWhy != null) return;
-            double altitude = lens.magnitude - body.Radius, below = PastHaze.TerrainWholeTo(body);
+            double altitude = lens.magnitude - body.Radius, below = PastHaze.TerrainSeenTo(body);
             bool on = TerrainLookSetting;
             bool look = on && PastGroundMath.TerrainLook(_terrainLook, altitude, below);
             if (look == _terrainLook) return;
@@ -500,7 +502,7 @@ namespace Kerbcast
             _tiles.SetSurfaceFrom(SurfaceFrom(look));
             _restyling = true;
             Debug.Log($"{Tag} event=past-ground name={_name} body={body.bodyName} state=restyling ground={(look ? "terrain" : "scaled")} altitude={altitude:F0} "
-                + $"terrainWholeTo={below:F0} margin={PastGroundMath.LookMarginM(below):F0} setting={(on ? "on" : "off")} tiles={_tiles.Drawn.Count}");
+                + $"terrainSeenTo={below:F0} margin={PastGroundMath.LookMarginM(below):F0} setting={(on ? "on" : "off")} tiles={_tiles.Drawn.Count}");
         }
 
         private static int s_settingFrame = -1;

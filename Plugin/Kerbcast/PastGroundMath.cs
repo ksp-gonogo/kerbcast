@@ -85,9 +85,10 @@ namespace Kerbcast
         /*
          * Whether the ground round a lens `altitudeM` over the datum takes the
          * terrain's own look: while it is under `belowM`, the height up to
-         * which stock draws its terrain whole. `was` is the answer last
-         * time; a lens has to come Margin under that height to switch, so one
-         * hovering at it does not have the ground built again and again.
+         * which stock shows any of its terrain, where its planet fade ends.
+         * `was` is the answer last time; a lens has to come LookMarginM under
+         * that height to switch, so one hovering at it does not have the
+         * ground built again and again.
          */
         public static bool TerrainLook(bool was, double altitudeM, double belowM)
         {

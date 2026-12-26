@@ -599,12 +599,26 @@ foreach (bool sliced in new[] { false, true })
         }
 }
 
-/* The terrain's own look on all of the ground, by the lens's height. */
-Check(PastGroundMath.TerrainLook(false, 58000, 60000) && !PastGroundMath.TerrainLook(false, 59500, 60000), "the ground takes the terrain's look a little under where stock draws its terrain whole");
-Check(PastGroundMath.TerrainLook(true, 59500, 60000) && PastGroundMath.TerrainLook(true, 60000, 60000) && !PastGroundMath.TerrainLook(true, 60001, 60000),
-    "and keeps it until the lens is over that height, so one hovering there is not built again and again");
-Check(PastGroundMath.TerrainLook(false, 1e9, double.PositiveInfinity) && !PastGroundMath.TerrainLook(true, double.NaN, 60000),
-    "terrain stock never fades by height always has it, and a lens with no height never");
+/*
+ * The terrain's own look on all of the ground, by the lens's height, with the
+ * Mun's planet fade: the terrain fades from 60 km out into the sphere behind it
+ * by 120 km, so its look is kept up to there.
+ */
+{
+    const float Start = 60000, End = 120000;
+    double Fade(double km) => AerialFog.PlanetFade(km * 1000, Start, End, 0, 1, -1, -1, 0);
+    Check(Fade(60) == 0 && Math.Abs(Fade(62) - 1.0 / 30) < 1e-6 && Math.Abs(Fade(90) - 0.5) < 1e-6 && Math.Abs(Fade(119) - 59.0 / 60) < 1e-6 && Fade(121) == 1,
+        $"the terrain's fade value goes from 0, wholly drawn, at 60 km through {Fade(62):F3} at 62, {Fade(90):F2} at 90 and {Fade(119):F3} at 119 to 1, wholly faded out, by 121 km");
+    Check(PastGroundMath.LookMarginM(End) == 2400, "the margin at the Mun's fade end is 2.4 km");
+    Check(PastGroundMath.TerrainLook(false, 62000, End) && PastGroundMath.TerrainLook(false, 90000, End) && PastGroundMath.TerrainLook(false, 117600, End)
+        && !PastGroundMath.TerrainLook(false, 119000, End) && !PastGroundMath.TerrainLook(false, 121000, End),
+        "coming down, the ground takes the terrain's look 2.4 km under where its fade ends, so at 62 and 90 km but not at 119 or 121");
+    Check(PastGroundMath.TerrainLook(true, 119000, End) && PastGroundMath.TerrainLook(true, 120000, End) && !PastGroundMath.TerrainLook(true, 120001, End)
+        && !PastGroundMath.TerrainLook(true, 121000, End),
+        "going up, it keeps the look until the fade has ended, so one hovering there is not built again and again");
+    Check(PastGroundMath.TerrainLook(false, 1e9, double.PositiveInfinity) && !PastGroundMath.TerrainLook(true, double.NaN, End),
+        "terrain stock never fades by height always has it, and a lens with no height never");
+}
 
 /*
  * A change of look builds every tile drawn again, a slice at a time, each

@@ -445,6 +445,10 @@ namespace Kerbcast
             public Renderer Renderer;
             public bool WasEnabled;
             public float OriginalFade;
+            /* The body's own fade property (ScaledSpaceFader.floatName) when it was set too, and what it held. */
+            public bool HasOwn;
+            public int OwnId;
+            public float OwnFade;
         }
         // Pre-allocated; cleared and repopulated each scaled render to avoid
         // per-frame GC pressure. FaderState is a struct, so the list stores them
@@ -2385,6 +2389,17 @@ namespace Kerbcast
                             _faderOverrides.Add(new FaderState { Renderer = r, WasEnabled = wasEnabled, OriginalFade = fade });
                             r.enabled = false;
                         }
+                        else if (past && r == _sphereBehind.Renderer && r.material.HasProperty(_sphereBehind.Id))
+                        {
+                            /* Behind the ground as it fades, at the opacity stock's fader gives the past lens's height, not what it left for the live view. */
+                            _faderOverrides.Add(new FaderState
+                            {
+                                Renderer = r, WasEnabled = wasEnabled, OriginalFade = fade,
+                                HasOwn = true, OwnId = _sphereBehind.Id, OwnFade = r.material.GetFloat(_sphereBehind.Id),
+                            });
+                            r.enabled = true;
+                            r.material.SetFloat(_sphereBehind.Id, _sphereBehind.Value);
+                        }
                         else if (!wasEnabled || fade < 1f)
                         {
                             _faderOverrides.Add(new FaderState { Renderer = r, WasEnabled = wasEnabled, OriginalFade = fade });
@@ -2429,7 +2444,8 @@ namespace Kerbcast
                         foreach (var state in _faderOverrides)
                         {
                             if (state.Renderer == null) continue;
-                            state.Renderer.material.SetFloat(_fadeAltitudeId, state.OriginalFade);
+                            if (state.HasOwn) state.Renderer.material.SetFloat(state.OwnId, state.OwnFade);
+                            else state.Renderer.material.SetFloat(_fadeAltitudeId, state.OriginalFade);
                             state.Renderer.enabled = state.WasEnabled;
                         }
                     }

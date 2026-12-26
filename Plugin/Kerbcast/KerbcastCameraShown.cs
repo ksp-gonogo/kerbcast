@@ -39,6 +39,19 @@ namespace Kerbcast
         /* The body's sphere, left out while its real ground covers all of it a lens this low can see; null otherwise. */
         private Renderer _coveredSphere;
 
+        /*
+         * The body's sphere above that height, which the ground fades into
+         * as stock's terrain does, with its fade property and the value
+         * stock's fader gives it for the lens's height.
+         */
+        private struct SphereBehind
+        {
+            public Renderer Renderer;
+            public int Id;
+            public float Value;
+        }
+        private SphereBehind _sphereBehind;
+
         /* Game seconds a recorded picture may stand in for later instants while their ground is built. A pause holds it as long as it lasts, since no time passes. */
         private const double HoldForGroundS = 5;
         /* The last recorded picture, still in the capture target, with what it was sent with; false once anything else has been drawn there. */
@@ -262,6 +275,7 @@ namespace Kerbcast
         private bool GroundReady()
         {
             _coveredSphere = null;
+            _sphereBehind = default;
             if (!Picture.NeedsGround) return true;
             var body = Picture.LensBody;
             if (PastGround == null || body.bodyTransform == null)
@@ -279,6 +293,14 @@ namespace Kerbcast
             }
             var fader = body.scaledBody != null ? body.scaledBody.GetComponent<ScaledSpaceFader>() : null;
             if (fader != null && Picture.PastAltitudeM <= SphereFrom(fader)) _coveredSphere = body.scaledBody.GetComponent<Renderer>();
+            else if (fader != null && !string.IsNullOrEmpty(fader.floatName))
+                _sphereBehind = new SphereBehind
+                {
+                    Renderer = body.scaledBody.GetComponent<Renderer>(),
+                    Id = Shader.PropertyToID(fader.floatName),
+                    Value = (float)AerialFog.PlanetFade(Picture.PastAltitudeM, fader.fadeStart, fader.fadeEnd, 0f, 1f,
+                        fader.highQualityShaderFadeStart, fader.highQualityShaderFadeEnd, GameSettings.TERRAIN_SHADER_QUALITY),
+                };
             return true;
         }
 
@@ -296,6 +318,7 @@ namespace Kerbcast
         private void EndPast()
         {
             _coveredSphere = null;
+            _sphereBehind = default;
             try { PastLight.Release(); }
             finally
             {

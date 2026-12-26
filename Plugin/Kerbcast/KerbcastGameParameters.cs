@@ -63,9 +63,9 @@ namespace Kerbcast
         )]
         public bool StationDetailedGround;
 
-        /* In a picture of an earlier moment, ground seen from under the height
-           where stock draws its terrain whole takes the terrain's own look
-           (PastGround). Off, only the finest of it does, as before. */
+        /* In a picture of an earlier moment, ground seen from low enough for
+           stock to show its terrain takes the terrain's own look, faded as
+           stock fades it (PastGround). Off, only the finest of it does. */
         [GameParameters.CustomParameterUI(
             "Earlier moments: game's ground look",
             toolTip =
