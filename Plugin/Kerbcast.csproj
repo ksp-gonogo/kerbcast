@@ -149,6 +149,7 @@
     <Compile Remove="MainScreenThrottlePolicy.Tests/**/*.cs" />
     <Compile Remove="CameraTeardown.Tests/**/*.cs" />
     <Compile Remove="KeptCameras.Tests/**/*.cs" />
+    <Compile Remove="SavedAims.Tests/**/*.cs" />
     <Compile Remove="AimSourceRegistry.Tests/**/*.cs" />
     <Compile Remove="TrackAim.Tests/**/*.cs" />
     <Compile Remove="CommandCameraMath.Tests/**/*.cs" />
