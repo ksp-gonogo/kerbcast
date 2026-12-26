@@ -244,6 +244,26 @@ const uint Cam = 7;
     var opening = new PanelTurn();
     opening.Moving(0.5, 10);
     Check(eased && turn.Degrees == 0 && opening.Degrees == 0, "it is back at rest once shut, and at rest while it opens");
+
+    /* The game's own turn, recorded: read from the pivot's rotation, held across 180 degrees, and drawn as it is. */
+    double h = 147 * Math.PI / 360, r = 0.3;
+    double fromRest = PanelTurn.About(0, Math.Sin(r), 0, Math.Cos(r), 0, Math.Sin(r + h), 0, Math.Cos(r + h));
+    double past = PanelTurn.About(0, 0, 0, 1, 0, Math.Sin(200 * Math.PI / 360), 0, Math.Cos(200 * Math.PI / 360));
+    Check(Near(fromRest, 147, 1e-9) && Near(past, -160, 1e-9), $"a pivot's turn from its rest is read about its up axis ({fromRest:F1}, {past:F1})");
+    var states = new PartStateHistory();
+    states.Observe(9, 1, StateChannel.PanelTurn, 170f, false, 100);
+    states.Observe(9, 1, StateChannel.PanelTurn, 178f, false, 101);
+    states.Observe(9, 1, StateChannel.PanelTurn, -174f, false, 102);
+    double a = double.NegativeInfinity, b = double.PositiveInfinity;
+    states.TryRead(9, 1, StateChannel.PanelTurn, 101.5, out float across, ref a, ref b);
+    Check(Math.Abs(across) > 170 && !states.RecordedBy(9, 1, StateChannel.PanelTurn, 99) && states.RecordedBy(9, 1, StateChannel.PanelTurn, 100),
+        $"a recorded turn going round past 180 degrees never sweeps back through 0 ({across:F1}), and counts only from its first record");
+    var shown = new PanelTurn();
+    shown.Open(20, Never, 0.25, 200);
+    shown.Recorded(147, 200.02);
+    double kept = shown.Degrees;
+    shown.Open(20, Never, 0.25, 200.04);
+    Check(kept == 147 && shown.Degrees < 147 && shown.Degrees > 140, "a recorded turn is drawn as it is, and the worked-out one carries on from it");
 }
 
 /* ---- a camera whose part has gone ---- */

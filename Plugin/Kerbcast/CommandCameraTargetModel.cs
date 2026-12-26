@@ -147,7 +147,14 @@ namespace Kerbcast
                         Read(states, pose, StateChannel.LightTurn, ut, 0f), Read(states, pose, StateChannel.LightPitch, ut, 0f));
                     continue;
                 }
-                if (pose.FollowsSun) pose.NoteOpen(states, value, from);
+                if (pose.FollowsSun)
+                {
+                    pose.NoteOpen(states, value, from);
+                    double turnFrom = double.NegativeInfinity;
+                    bool turnRead = states.TryRead(pose.Part, pose.Module.Index, StateChannel.PanelTurn, ut, out float turned, ref turnFrom, ref _statesUntil);
+                    pose.NoteRecordedTurn(turnRead && states.RecordedBy(pose.Part, pose.Module.Index, StateChannel.PanelTurn, ut) ? turned : float.NaN);
+                    _statesFrom = Math.Max(_statesFrom, turnFrom);
+                }
                 if (pose.Module.Kind != PartStateKind.Chute) continue;
                 from = double.NegativeInfinity;
                 pose.Lean(states.TryRead(pose.Part, pose.Module.Index, StateChannel.ChuteSpread, ut, out float most, ref from, ref _statesUntil) ? most : 0);

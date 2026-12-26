@@ -216,7 +216,10 @@ namespace Kerbcast
                     if (live is ModulePartVariants v) ring.ObservePartState(craft, part, m.Index, StateChannel.Look, v.GetCurrentVariantIndex(), true, ut);
                     return;
                 case PartStateKind.Deployable:
-                    if (live is ModuleDeployablePart d) ring.ObservePartState(craft, part, m.Index, StateChannel.Look, Position(d), jump, ut);
+                    if (!(live is ModuleDeployablePart d)) return;
+                    ring.ObservePartState(craft, part, m.Index, StateChannel.Look, Position(d), jump, ut);
+                    if (d.panelRotationTransform != null && TryRest(m, out var rest))
+                        ring.ObservePartState(craft, part, m.Index, StateChannel.PanelTurn, Turned(rest, d.panelRotationTransform.localRotation), jump, ut);
                     return;
                 case PartStateKind.Wheel:
                     if (live is ModuleWheels.ModuleWheelDeployment w) ring.ObservePartState(craft, part, m.Index, StateChannel.Look, Mathf.Clamp01(w.position), jump, ut);
@@ -451,7 +454,61 @@ namespace Kerbcast
             {
                 if (TryServo(m, p, out var at, out var turn)) ObserveMoving(ring, craft, p.persistentId, m.Index, at, turn, true, ut);
             }
-            else if (TryLook(m, p, out float value)) ring.ObservePartState(craft, p.persistentId, m.Index, StateChannel.Look, value, true, ut);
+            else
+            {
+                if (TryLook(m, p, out float value)) ring.ObservePartState(craft, p.persistentId, m.Index, StateChannel.Look, value, true, ut);
+                if (m.Kind == PartStateKind.Deployable && TrySavedTurn(m, p, out float turned))
+                    ring.ObservePartState(craft, p.persistentId, m.Index, StateChannel.PanelTurn, turned, true, ut);
+            }
+        }
+
+        private static readonly Dictionary<PartModule, Quaternion?> s_rests = new Dictionary<PartModule, Quaternion?>();
+
+        /*
+         * How the pivot of a panel or radiator that follows the Sun stands in
+         * the part's own model before it turns, as a stand-in's model has it:
+         * false for a module that does not follow the Sun.
+         */
+        private static bool TryRest(PartStateModule m, out Quaternion rest)
+        {
+            rest = Quaternion.identity;
+            if (!(m.Prefab is ModuleDeployablePart d) || !d.isTracking || d.trackingMode != ModuleDeployablePart.TrackingMode.SUN) return false;
+            if (!s_rests.TryGetValue(m.Prefab, out var found))
+            {
+                var pivot = d.part != null ? d.part.FindModelTransform(d.pivotName) : null;
+                s_rests[m.Prefab] = found = pivot != null ? pivot.localRotation : (Quaternion?)null;
+            }
+            if (!found.HasValue) return false;
+            rest = found.Value;
+            return true;
+        }
+
+        private static float Turned(Quaternion rest, Quaternion now) =>
+            (float)PanelTurn.About(rest.x, rest.y, rest.z, rest.w, now.x, now.y, now.z, now.w);
+
+        /* A saved panel's turn about its pivot, which the game keeps while the craft is not loaded and starts from when it is. */
+        private static bool TrySavedTurn(PartStateModule m, ProtoPartSnapshot part, out float turned)
+        {
+            turned = 0;
+            var node = Values(m, part);
+            if (node == null || !TryRest(m, out var rest) || !TryQuaternion(node.GetValue("currentRotation"), out var now)) return false;
+            turned = Turned(rest, now);
+            return true;
+        }
+
+        /* A rotation as a save writes it, "(x, y, z, w)"; false for one that is not a turn. */
+        private static bool TryQuaternion(string text, out Quaternion q)
+        {
+            q = Quaternion.identity;
+            if (string.IsNullOrEmpty(text)) return false;
+            var bits = text.Trim('(', ')', ' ').Split(',');
+            if (bits.Length != 4) return false;
+            var v = new float[4];
+            for (int i = 0; i < 4; i++)
+                if (!float.TryParse(bits[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v[i]) || float.IsNaN(v[i]) || float.IsInfinity(v[i])) return false;
+            q = new Quaternion(v[0], v[1], v[2], v[3]);
+            float n = Mathf.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+            return n > 0.5f && n < 1.5f;
         }
 
         /* A saved lamp: on or off, its colour and its head's turn, each the module's default where the save leaves it out. False when the save has no such module. */
@@ -669,6 +726,9 @@ namespace Kerbcast
         private readonly float _turnSpeed, _turnOffset;
         private double _openSince = double.NegativeInfinity;
         private PanelTurn _turn;
+        /* The turn the game gave the panel at the instant shown, NaN where nothing was recorded. */
+        private float _recordedTurn = float.NaN;
+        private bool _sayPending;
         /* A parachute's canopy and cap, which way the canopy faces, and how far it leans once open. */
         private readonly Transform _canopy, _cap;
         private readonly bool _invert;
@@ -1213,12 +1273,16 @@ namespace Kerbcast
                 _openSince = double.NegativeInfinity;
         }
 
+        /* The turn recorded for the instant shown, or NaN for none: it wins over the one worked out from the Sun. */
+        public void NoteRecordedTurn(float degrees) => _recordedTurn = degrees;
+
         /* Turns the panel as it stood at `ut`, with the Sun along `sun` in world axes and the model already placed. */
         public void Turn(Vector3 sun, double ut)
         {
             if (_pivot == null || float.IsNaN(_shown) || _shown == PartStateHistory.Broken) return;
             double before = _turn.Degrees;
-            if (IsOpen(_shown))
+            if (!float.IsNaN(_recordedTurn)) _turn.Recorded(_recordedTurn, ut);
+            else if (IsOpen(_shown))
             {
                 var parent = _pivot.parent;
                 var local = Quaternion.Inverse(_rest) * (parent != null ? parent.InverseTransformDirection(sun) : sun);
@@ -1227,6 +1291,9 @@ namespace Kerbcast
             else _turn.Moving(_shown, ut);
             /* At rest the pivot is left to the clip that opens the panel. */
             if (before != 0 || _turn.Degrees != 0) _pivot.localRotation = _rest * Quaternion.Euler(0f, (float)_turn.Degrees, 0f);
+            if (!_sayPending) return;
+            _sayPending = false;
+            SayPosed(_shown);
         }
 
         private const float PosedLogEveryS = 5f;
@@ -1240,7 +1307,9 @@ namespace Kerbcast
             if (!end && now - _posedSaidAt < PosedLogEveryS) return;
             _posedSaidAt = now;
             var inv = System.Globalization.CultureInfo.InvariantCulture;
-            string pivot = _pivot != null ? $"{_pivot.name} turn={_turn.Degrees.ToString("F1", inv)} open={IsOpen(value)}" : "none";
+            string pivot = _pivot != null
+                ? $"{_pivot.name} turn={_turn.Degrees.ToString("F1", inv)} open={IsOpen(value)} turnFrom={(float.IsNaN(_recordedTurn) ? "sun" : "record")}"
+                : "none";
             Debug.Log($"[Kerbcast][PICTURE] event=part-posed part={Part} module={Module.Name} kind={Module.Kind} value={value.ToString("F3", inv)} "
                 + $"clipOn={(_animated != null ? _animated.name : "none")} clipS={Module.Length.ToString("F2", inv)} pivot={pivot}");
         }
@@ -1312,7 +1381,9 @@ namespace Kerbcast
                 if (_breaks != null && (broken || before == PartStateHistory.Broken)) _breaks.SetActive(!broken);
                 /* Short of the very end, which a looping clip takes for its start. */
                 if (!broken && _animated != null) Module.Sample(_animated, Mathf.Min(value, 0.9999f) * Module.Length);
-                SayPosed(value);
+                /* A panel that follows the Sun is logged once its turn is put on too (Turn). */
+                if (_pivot != null) _sayPending = true;
+                else SayPosed(value);
             }
             catch (Exception ex)
             {
