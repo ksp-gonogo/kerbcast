@@ -115,12 +115,12 @@ foreach (int max in new[] { 6, 8, 10 })
     Check(ours.SetEquals(Tris(stock, side, v => side * side - 1 - v)), "unstitched, the triangles are stock's, diagonals and winding included");
 }
 
-/* Whole ground, for lenses from 2 m to 100 km on bodies of several sizes. */
-foreach (var (name, radius, max) in new[] { ("Kerbin", Kerbin, 10), ("Kerbin Low", Kerbin, 8), ("Mun", Mun, 8), ("Gilly", Gilly, 4) })
+/* Whole ground, for lenses from 2 m to 100 km on bodies of several sizes, at stock's terrain settings from High down to Low. */
+foreach (var (name, radius, max, detail) in new[] { ("Kerbin High", Kerbin, 10, 8.0), ("Kerbin Low", Kerbin, 8, 4.0), ("Mun Default", Mun, 8, 6.0), ("Gilly", Gilly, 4, 4.0) })
     foreach (double height in new[] { 2.0, 200.0, 10000.0, 100000.0 })
     {
         double relief = radius == Gilly ? 0.3 : 1;
-        var w = new World(radius, max, faces, (x, y, z) => radius + relief * Hills(x, y, z), 2000);
+        var w = new World(radius, max, faces, (x, y, z) => radius + relief * Hills(x, y, z), PastGroundMath.TileCapacity, split: new PastGroundSplit(radius, detail, 1, 2, max));
         /* Near a corner of the cube, where three faces meet, and elsewhere. */
         foreach (var dir in new[] { Unit(1, 0.999, 1.001), Unit(0.3, 0.1, 0.9) })
         {
@@ -130,6 +130,7 @@ foreach (var (name, radius, max) in new[] { ("Kerbin", Kerbin, 10), ("Kerbin Low
             w.Finish();
             string at = $"{name} {height:F0} m{(dir == Unit(0.3, 0.1, 0.9) ? "" : " at a cube corner")}";
             Check(w.Tiles.Complete && w.Tiles.NearReady, $"{at}: complete, {w.Tiles.Drawn.Count} tiles drawn, {w.Tiles.WantedCount} built, {w.Samples - samples0} heights");
+            Check(w.Tiles.WantedCount <= PastGroundMath.TileCapacity * 0.85, $"{at}: leaves room for the path ahead ({w.Tiles.WantedCount} of {PastGroundMath.TileCapacity})");
             Check(w.Holes(out int open) == 0, $"{at}: no gap or T-junction inside the drawn ground ({open} edges on its rim)");
             double horizon = Math.Acos(Math.Min(1, radius / Len(lens)));
             Check(w.RimAngle(lens) >= Math.Min(horizon, 3.0), $"{at}: reaches the horizon");
@@ -227,7 +228,8 @@ Check(PastGroundMath.ReachRad(Kerbin, double.NaN, double.NaN) > 0.05, "unusable 
 
 /* The path prepared ahead, and no garbage once warm. */
 {
-    var w = new World(Kerbin, 10, faces, (x, y, z) => Kerbin + Hills(x, y, z), 900);
+    var low = new PastGroundSplit(Kerbin, 4, 1, 2, 10);
+    var w = new World(Kerbin, 10, faces, (x, y, z) => Kerbin + Hills(x, y, z), 900, split: low);
     const int n = 60;
     var path = new double[3 * n];
     for (int i = 0; i < n; i++)
@@ -247,7 +249,7 @@ Check(PastGroundMath.ReachRad(Kerbin, double.NaN, double.NaN) > 0.05, "unusable 
     }
     Check(ready && w.Samples - built <= n, "every point along it is then ready the moment the lens is there");
 
-    var small = new World(Kerbin, 10, faces, (x, y, z) => Kerbin + Hills(x, y, z), 800);
+    var small = new World(Kerbin, 10, faces, (x, y, z) => Kerbin + Hills(x, y, z), 800, split: low);
     var longPath = new double[3 * 200];
     for (int i = 0; i < 200; i++)
     {
@@ -554,6 +556,109 @@ foreach (bool sliced in new[] { false, true })
     Check(all, "a lens's height band changes at 3, 10, 30 and 100 m, below ground counts as lowest, and no height has none");
 }
 
+/* Stock's rule for cutting quads (PQ.UpdateSubdivision), here with the Mun at the Low terrain setting. */
+{
+    var split = new PastGroundSplit(Mun, 4, 1, 2, 7);
+    Check(split.ThresholdM(0) == 800000 && split.ThresholdM(7) == 6250, "a quad's threshold is the radius times the detail distance, halved each level");
+    double interval = 6.2831854820251465 * Mun * Math.Atan(Math.Pow(2, -5) / Mun);
+    Check(Math.Abs(split.DistanceM(5, 0.01, -25000) - (0.01 * Mun * 1.3 + 25000 - interval)) < 1e-6, "stock's distance: 1.3 times round the body, plus the lens's height either way, less the angular interval");
+    Check(split.Splits(0, Math.PI, 1e7) && split.Splits(1, Math.PI, 1e7) && !split.Splits(2, Math.PI, 1e7), "under the coarsest level kept every quad is cut, however far");
+    Check(!split.Splits(7, 0, 0) && split.Splits(6, 0, 0), "and none past the finest");
+    var odd = new PastGroundSplit(Mun, 0, double.NaN, 9, 7);
+    Check(odd.DetailDistance == PastGroundSplit.StockDetailDistance && odd.Threshold == PastGroundSplit.StockThreshold && odd.MinLevel == 7,
+        "a sphere's unusable values fall back to stock's defaults, and its coarsest level is never past its finest");
+
+    /* Worked out again here, straight from stock's sums, for each tile as the grid places its middle. */
+    bool StockCuts(World w, long key, (double x, double y, double z) lens)
+    {
+        int level = PastGroundGrid.LevelOf(key);
+        if (level >= 7) return false;
+        if (level < 2) return true;
+        w.Grid.Bounds(key, out double cx, out double cy, out double cz, out _);
+        double l = Len(lens), height = l - w.Heights.Fn(lens.x / l, lens.y / l, lens.z / l);
+        double gc = Math.Acos(Math.Min(1, (cx * lens.x + cy * lens.y + cz * lens.z) / l)) * Mun * 1.3 + Math.Abs(height)
+            - 6.2831854820251465 * Mun * Math.Atan(1.0 / (1 << level) / Mun);
+        return gc < Mun * 4 / (1 << level);
+    }
+    foreach (double height in new[] { 2.0, 3000.0, 25000.0 })
+        foreach (var dir in new[] { Unit(0.3, 0.1, 0.9), Unit(1, 0.999, 1.001) })
+        {
+            var w = new World(Mun, 7, faces, (x, y, z) => Mun + Hills(x, y, z), PastGroundMath.TileCapacity, split: split);
+            var lens = w.Above(dir, height);
+            w.Tiles.Aim(lens.x, lens.y, lens.z);
+            w.Finish();
+            string at = $"Mun Low {height:F0} m{(dir == Unit(0.3, 0.1, 0.9) ? "" : " at a cube corner")}";
+            bool parents = w.Tiles.Drawn.All(d => PastGroundGrid.LevelOf(d.Tile.Key) == 0 || StockCuts(w, PastGroundGrid.Parent(d.Tile.Key), lens));
+            Check(w.Tiles.Complete && parents, $"{at}: every tile drawn is one stock's rule cuts its parent into");
+            var under = w.Tiles.Drawn.OrderBy(d =>
+            {
+                w.Grid.Bounds(d.Tile.Key, out double x, out double y, out double z, out double rad);
+                return PastGroundMath.AngleRad(x, y, z, lens.x, lens.y, lens.z) / rad;
+            }).First().Tile.Key;
+            Check(!StockCuts(w, under, lens), $"{at}: and the tile under the lens is one stock leaves whole (level {PastGroundGrid.LevelOf(under)})");
+        }
+}
+
+/* The terrain's own look on all of the ground, by the lens's height. */
+Check(PastGroundMath.TerrainLook(false, 58000, 60000) && !PastGroundMath.TerrainLook(false, 59500, 60000), "the ground takes the terrain's look a little under where stock draws its terrain whole");
+Check(PastGroundMath.TerrainLook(true, 59500, 60000) && PastGroundMath.TerrainLook(true, 60000, 60000) && !PastGroundMath.TerrainLook(true, 60001, 60000),
+    "and keeps it until the lens is over that height, so one hovering there is not built again and again");
+Check(PastGroundMath.TerrainLook(false, 1e9, double.PositiveInfinity) && !PastGroundMath.TerrainLook(true, double.NaN, 60000),
+    "terrain stock never fades by height always has it, and a lens with no height never");
+
+/*
+ * A change of look builds every tile drawn again, a slice at a time, each
+ * drawn as it was until its replacement is done: the ground stays whole
+ * throughout, keeps every tile, and the cost is counted from the change.
+ */
+{
+    const int Max = 8;
+    double now = 0;
+    var w = new World(Kerbin, Max, faces, (x, y, z) => { now += 0.02; return Kerbin + Hills(x, y, z); }, PastGroundMath.TileCapacity, () => now,
+        surfaceFrom: Max, split: new PastGroundSplit(Kerbin, 4, 1, 2, Max));
+    var lens = w.Above(Unit(0.3, 0.1, 0.9), 3000);
+    w.Tiles.Aim(lens.x, lens.y, lens.z);
+    w.Finish();
+    var keys = new HashSet<long>(w.Tiles.Drawn.Select(d => d.Tile.Key));
+    double spentBefore = w.Tiles.RebuildMs;
+    w.Tiles.SetSurfaceFrom(Max);
+    Check(w.Tiles.RebuildMs == spentBefore, "asking for the look already had changes nothing");
+    w.Tiles.SetSurfaceFrom(0);
+    w.Tiles.Aim(lens.x, lens.y, lens.z);
+    int unstyled = w.Tiles.Unstyled, frames = 0;
+    int coarse = keys.Count(k => PastGroundGrid.LevelOf(k) < Max);
+    Check(w.Tiles.RebuildMs == 0 && unstyled == coarse && coarse > 0, $"a change of look counts its cost afresh, and the {coarse} tiles drawn coarser than the finest are to be built again");
+    bool whole = true, kept = true, meshes = true;
+    double worst = 0, sum = 0;
+    while (w.Tiles.Unstyled > 0 && frames < 100000)
+    {
+        double from = now;
+        w.Tiles.Work(2.0);
+        worst = Math.Max(worst, now - from);
+        sum += now - from;
+        frames++;
+        w.Tiles.Aim(lens.x, lens.y, lens.z);
+        kept &= w.Tiles.Drawn.Count == keys.Count && w.Tiles.Drawn.All(d => keys.Contains(d.Tile.Key));
+        meshes &= w.Tiles.Drawn.All(d => w.Sink.Meshes.ContainsKey(d.Tile.Slot));
+        if (frames % 20 == 0) whole &= w.Holes(out _) == 0;
+    }
+    Check(w.Tiles.Unstyled == 0 && w.Tiles.Drawn.All(d => d.Tile.Surface && w.Sink.Meshes[d.Tile.Slot].HasSurface),
+        $"after {frames} frames of 2 ms every tile drawn carries the terrain's look");
+    Check(whole && kept && meshes, "and meanwhile the same tiles are drawn, each with a mesh, with no gap");
+    Check(Math.Abs(w.Tiles.RebuildMs - sum) < 1e-6 && Math.Abs(w.Tiles.RebuildWorstMs - worst) < 1e-9 && worst <= 2.0 + 0.0401,
+        $"the rebuild's cost is its slices', {w.Tiles.RebuildMs:F0} ms in all, the worst frame {w.Tiles.RebuildWorstMs:F2} ms");
+    w.Tiles.SetSurfaceFrom(Max);
+    w.Tiles.Aim(lens.x, lens.y, lens.z);
+    Check(w.Tiles.Unstyled == coarse, "changing back has the same tiles built again");
+    for (int i = 0; i < 1000 && w.Tiles.Unstyled > 0; i++)
+    {
+        w.Tiles.Work(1000);
+        w.Tiles.Refresh();
+    }
+    Check(w.Tiles.Unstyled == 0 && w.Tiles.Drawn.All(d => d.Tile.Surface == (PastGroundGrid.LevelOf(d.Tile.Key) >= Max) && w.Sink.Meshes[d.Tile.Slot].HasSurface == d.Tile.Surface),
+        "and changing back leaves the look on the finest tiles alone, as before");
+}
+
 GroundPlacement.Run(Check, faces, Hills);
 
 Console.WriteLine(failures == 0 ? "\nAll passed." : $"\n{failures} FAILED.");
@@ -725,16 +830,17 @@ sealed class World
     public readonly PastGroundTiles Tiles;
     private readonly PastGroundGrid _grid;
     private readonly int[][] _indices;
+    public PastGroundGrid Grid => _grid;
     public int Samples => Heights.Calls;
 
     public World(double radius, int max, PastGroundFace[] faces, Func<double, double, double, double> fn, int capacity, Func<double> clock = null, bool sea = false,
-        int surfaceFrom = int.MaxValue)
+        int surfaceFrom = int.MaxValue, PastGroundSplit? split = null)
     {
         Heights.Fn = fn;
         _grid = new PastGroundGrid(radius, 14, max, faces);
         _indices = PastGroundGrid.BuildIndices(14);
         Tiles = new PastGroundTiles(14, capacity, Sink, clock ?? (() => 0));
-        Tiles.Reset(_grid, Heights, radius - 2000, radius + 2000, sea, PastGroundUv.Plain, surfaceFrom);
+        Tiles.Reset(_grid, Heights, radius - 2000, radius + 2000, sea, PastGroundUv.Plain, surfaceFrom, split);
     }
 
     public (double x, double y, double z) Above((double x, double y, double z) d, double height)

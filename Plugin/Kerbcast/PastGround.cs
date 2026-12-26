@@ -43,8 +43,7 @@ namespace Kerbcast
     internal sealed class PastGround : IDisposable, IPastGround, IPastGroundSink
     {
         private const string Tag = "[Kerbcast][GROUND]";
-        /* Tiles kept: a lens uses about 300 to 700, and the rest hold the path ahead. About 10 KB each, twice that over sea, and 10 KB more on one drawn with the terrain's own look. */
-        private const int Capacity = 1200;
+        private const int Capacity = PastGroundMath.TileCapacity;
         private const double RetryMs = 10000;
         private static readonly string[] ShaderNames = { "KSP/Diffuse", "Legacy Shaders/Diffuse", "Diffuse", "KSP/Scenery/Diffuse" };
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
@@ -118,8 +117,10 @@ namespace Kerbcast
         private PastGroundUv _layout;
         private CelestialBody _body;
         private PQS _pqs;
-        private int _maxLevel;
-        private double _radius, _low, _high;
+        private int _maxLevel, _minLevel;
+        private double _radius, _low, _high, _minDetail, _splitAt;
+        /* Whether all of the ground is to have the terrain's own look (FollowLook), and whether tiles drawn are still being built for a change of it. */
+        private bool _terrainLook, _restyling;
         private Renderer _scaled;
         private string _reason = "nothing asked for yet";
         /* The frame Lead last aimed the ground in. */
@@ -234,6 +235,7 @@ namespace Kerbcast
         public void Lead(CelestialBody body, Vector3d lens)
         {
             if (!Bind(body)) return;
+            FollowLook(body, lens);
             _tiles.Aim(lens.x, lens.y, lens.z);
             CheckFailure();
             _ledFrame = Time.frameCount;
@@ -245,7 +247,11 @@ namespace Kerbcast
             if (!Bind(body)) return _reason;
             if (SurfaceTexture(_scaled) == null) return "no surface texture";
             if (_ledFrame == Time.frameCount) _tiles.Settle(lens.x, lens.y, lens.z);
-            else _tiles.Aim(lens.x, lens.y, lens.z);
+            else
+            {
+                FollowLook(body, lens);
+                _tiles.Aim(lens.x, lens.y, lens.z);
+            }
             CheckFailure();
             return Reason ?? (_tiles.Usable ? null : "still coarse");
         }
@@ -376,7 +382,8 @@ namespace Kerbcast
             }
             var pqs = body.pqsController;
             bool same = ReferenceEquals(body, _body) && ReferenceEquals(pqs, _pqs)
-                && (pqs == null || (pqs.maxLevel == _maxLevel && pqs.radius.Equals(_radius) && pqs.radiusMin.Equals(_low) && pqs.radiusMax.Equals(_high)));
+                && (pqs == null || (pqs.maxLevel == _maxLevel && pqs.radius.Equals(_radius) && pqs.radiusMin.Equals(_low) && pqs.radiusMax.Equals(_high)
+                    && pqs.minLevel == _minLevel && pqs.minDetailDistance.Equals(_minDetail) && pqs.subdivisionThreshold.Equals(_splitAt)));
             if (same && _reason == null && Alive()) return true;
             if (same && _reason != null && _clock.Elapsed.TotalMilliseconds < _retryAt) return false;
 
@@ -387,7 +394,11 @@ namespace Kerbcast
             _radius = pqs != null ? pqs.radius : 0;
             _low = pqs != null ? pqs.radiusMin : 0;
             _high = pqs != null ? pqs.radiusMax : 0;
+            _minLevel = pqs != null ? pqs.minLevel : 0;
+            _minDetail = pqs != null ? pqs.minDetailDistance : 0;
+            _splitAt = pqs != null ? pqs.subdivisionThreshold : 0;
             _saidNear = _saidComplete = false;
+            _terrainLook = _restyling = false;
             try
             {
                 _reason = Start(body, pqs);
@@ -462,8 +473,60 @@ namespace Kerbcast
             _heights = new PqsHeights(pqs);
             _terrainWhy = TakeTerrainLook(pqs);
             _tiles.Reset(new PastGroundGrid(pqs.radius, res, pqs.maxLevel, faces), _heights, pqs.radiusMin, pqs.radiusMax, body.ocean, uv,
-                _terrainWhy == null ? pqs.maxLevel : int.MaxValue);
+                SurfaceFrom(false), Split(pqs));
             return null;
+        }
+
+        private static PastGroundSplit Split(PQS pqs) => new PastGroundSplit(pqs.radius, pqs.minDetailDistance, pqs.subdivisionThreshold, pqs.minLevel, pqs.maxLevel);
+
+        /* The level from which tiles take the terrain's own look: every level with `all`, else the finest alone, and none when it cannot be had. */
+        private int SurfaceFrom(bool all) => _terrainWhy != null ? int.MaxValue : all ? 0 : _pqs.maxLevel;
+
+        /*
+         * Gives the whole ground the terrain's own look while a lens at `lens`
+         * is low enough that stock draws its terrain whole, and the setting
+         * allows it, and the scaled look past the finest tiles otherwise. A
+         * change has the tiles built again a slice at a time, each drawn as
+         * it was until it is.
+         */
+        private void FollowLook(CelestialBody body, Vector3d lens)
+        {
+            if (_terrainWhy != null) return;
+            double altitude = lens.magnitude - body.Radius, below = PastHaze.TerrainWholeTo(body);
+            bool on = TerrainLookSetting;
+            bool look = on && PastGroundMath.TerrainLook(_terrainLook, altitude, below);
+            if (look == _terrainLook) return;
+            _terrainLook = look;
+            _tiles.SetSurfaceFrom(SurfaceFrom(look));
+            _restyling = true;
+            Debug.Log($"{Tag} event=past-ground name={_name} body={body.bodyName} state=restyling ground={(look ? "terrain" : "scaled")} altitude={altitude:F0} "
+                + $"terrainWholeTo={below:F0} margin={PastGroundMath.LookMarginM(below):F0} setting={(on ? "on" : "off")} tiles={_tiles.Drawn.Count}");
+        }
+
+        private static int s_settingFrame = -1;
+        private static bool s_setting = true, s_settingLogged;
+
+        /* The save's switch for the terrain's own look on all of the ground (KerbcastGameParameters), read once a frame, its changes logged. */
+        private static bool TerrainLookSetting
+        {
+            get
+            {
+                if (Time.frameCount == s_settingFrame) return s_setting;
+                s_settingFrame = Time.frameCount;
+                bool on = true;
+                try
+                {
+                    var game = HighLogic.CurrentGame;
+                    var p = game != null && game.Parameters != null ? game.Parameters.CustomParams<KerbcastGameParameters>() : null;
+                    if (p != null) on = p.PastGroundTerrainLook;
+                }
+                catch (Exception) { }
+                if (on != s_setting || !s_settingLogged)
+                    Debug.Log($"{Tag} event=setting name=PastGroundTerrainLook state={(on ? "on" : "off")}");
+                s_settingLogged = true;
+                s_setting = on;
+                return on;
+            }
         }
 
         private void CheckFailure()
@@ -483,7 +546,8 @@ namespace Kerbcast
                 + $"shadowsOn={(_look == Look.Diffuse || OwnsCaster(_flat.shader) ? "own-pass" : _caster != null ? "depth-copy" : "none")} "
                 + $"rim={(_look != Look.Diffuse && _flat.HasProperty(RimBlendId) ? "off" : "none")} {PastHaze.Describe(_body)} "
                 + (_look == Look.Scaled ? $"reliefMapFromM={2 * Math.PI * _pqs.radius / _mapWidth:F0} reliefMapAtEveryHeight" : $"why=\"{_lookWhy}\"")
-                + Spec() + Near());
+                + Spec() + Near() + $" split=stock minDetail={_tiles.Split.DetailDistance:G4} splitThreshold={_tiles.Split.Threshold:G4} minLevel={_tiles.Split.MinLevel} "
+                + $"cutWithinM={_tiles.Split.ThresholdM(0):F0}/2^level");
         }
 
         /* The copies' specular colour and shininess, for the log: the scaled shader lights them with a specular term stock's terrain does not have. */
@@ -513,15 +577,30 @@ namespace Kerbcast
             Debug.Log($"{Tag} event=past-ground name={_name} body={(_body != null ? _body.bodyName : "-")} state=none reason=\"{_reason}\"");
         }
 
+        /*
+         * The ground's progress: near and complete once each after it begins,
+         * and restyled once a change of look has reached every tile drawn.
+         * rebuildMs is the building time since the ground began or its look
+         * last changed, and rebuildFrameMsWorst the most of that in one frame.
+         */
         private void SayProgress()
         {
+            if (_restyling && _tiles.Unstyled == 0 && _tiles.NearReady)
+            {
+                _restyling = false;
+                Debug.Log($"{Tag} event=past-ground name={_name} body={_body.bodyName} state=restyled ground={(_terrainLook ? "terrain" : "scaled")} "
+                    + $"tiles={_tiles.Drawn.Count} built={_tiles.ReadyCount} {Cost()}");
+            }
             if (_saidComplete || (_saidNear && !_tiles.Complete) || !_tiles.NearReady) return;
             _saidNear = true;
             _saidComplete = _tiles.Complete;
             Debug.Log($"{Tag} event=past-ground name={_name} body={_body.bodyName} state={(_tiles.Complete ? "complete" : "near")} "
                 + $"tiles={_tiles.Drawn.Count} built={_tiles.ReadyCount} heights={_tiles.Samples} workMs={_tiles.WorkMs:F0} "
-                + $"usPerHeight={(_tiles.Samples > 0 ? _tiles.WorkMs * 1000 / _tiles.Samples : 0):F1}");
+                + $"usPerHeight={(_tiles.Samples > 0 ? _tiles.WorkMs * 1000 / _tiles.Samples : 0):F1} ground={(_terrainLook ? "terrain" : "scaled")} "
+                + $"unstyled={_tiles.Unstyled} {Cost()}");
         }
+
+        private string Cost() => $"rebuildMs={_tiles.RebuildMs:F0} rebuildFrameMsWorst={_tiles.RebuildWorstMs:F1}";
 
         private static Texture SurfaceTexture(Renderer scaled)
         {

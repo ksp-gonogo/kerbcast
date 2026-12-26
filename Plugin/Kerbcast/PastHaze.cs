@@ -341,6 +341,19 @@ namespace Kerbcast
             return true;
         }
 
+        /*
+         * The altitude up to which stock draws `body`'s terrain whole: where
+         * its planet fade starts at the shader quality in force, else where it
+         * switches the terrain off (StockTerrainTo).
+         */
+        public static double TerrainWholeTo(CelestialBody body)
+        {
+            var link = LinkOf(body);
+            var fade = link != null ? link.planetFade : null;
+            if (fade == null || string.IsNullOrEmpty(fade.fadeFloatName)) return StockTerrainTo(body);
+            return fade.highQualityShaderFadeStart > 0f && GameSettings.TERRAIN_SHADER_QUALITY >= 2 ? fade.highQualityShaderFadeStart : fade.fadeStart;
+        }
+
         private static PQSMod_CelestialBodyTransform LinkOf(CelestialBody body)
         {
             var pqs = body != null ? body.pqsController : null;

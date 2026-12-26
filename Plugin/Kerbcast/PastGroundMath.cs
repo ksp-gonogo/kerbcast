@@ -6,8 +6,14 @@ namespace Kerbcast
     /* How far past ground reaches and how finely it is cut, apart from Unity so it can be tested. */
     internal static class PastGroundMath
     {
-        /* A tile is cut into four while the lens is nearer than this many of its widths. */
-        public const double Detail = 1.5;
+        /*
+         * Tiles one ground keeps. A lens on the ground needs about 150 at the
+         * lowest terrain setting and up to 2900 at the highest, near a corner
+         * of the cube, where stock's quads are smallest; the rest hold the
+         * path ahead. About 10 KB each, twice that over sea, and 10 KB more on
+         * one drawn with the terrain's own look, and only those built take any.
+         */
+        public const int TileCapacity = 3600;
 
         /* A tile under the lens may be this many times as wide as the lens is high and still be drawn while finer ones are built: about two levels short. */
         public const double Close = 4;
@@ -76,6 +82,22 @@ namespace Kerbcast
         /* Whether a height function's answer, a distance from the body's centre, can be ground at all. */
         public static bool Plausible(double heightM, double radiusM) => heightM > radiusM * 0.25 && heightM < radiusM * 4;
 
+        /*
+         * Whether the ground round a lens `altitudeM` over the datum takes the
+         * terrain's own look: while it is under `belowM`, the height up to
+         * which stock draws its terrain whole. `was` is the answer last
+         * time; a lens has to come Margin under that height to switch, so one
+         * hovering at it does not have the ground built again and again.
+         */
+        public static bool TerrainLook(bool was, double altitudeM, double belowM)
+        {
+            if (double.IsNaN(altitudeM) || double.IsNaN(belowM)) return false;
+            return altitudeM <= (was ? belowM : belowM - LookMarginM(belowM));
+        }
+
+        /* How far under the height TerrainLook switches at a lens has to come. */
+        public static double LookMarginM(double belowM) => double.IsInfinity(belowM) ? 0 : Math.Max(500, 0.02 * Math.Abs(belowM));
+
         /* Heights over the ground, metres, at which a lens's height is logged as it passes, for a close-up picture to be read against how close it was drawn. */
         public static readonly double[] HeightMarksM = { 3, 10, 30, 100 };
 
@@ -87,6 +109,53 @@ namespace Kerbcast
             while (band < HeightMarksM.Length && heightM >= HeightMarksM[band]) band++;
             return band;
         }
+    }
+
+    /*
+     * Stock's rule for cutting a quad in four (PQ.UpdateSubdivision), with
+     * what the live sphere was set up with: its detail distance and levels,
+     * which the player's terrain setting chooses. A quad under the coarsest
+     * level kept is always cut; past that, one is cut while stock's distance
+     * from it to the lens is under its level's threshold. Collapsing has a
+     * margin of its own in stock, which ground planned afresh for each lens
+     * has no need of.
+     */
+    internal readonly struct PastGroundSplit
+    {
+        /* PQS's own defaults, for a sphere that holds none. */
+        public const double StockDetailDistance = 7, StockThreshold = 1;
+        public const int StockMinLevel = 3;
+
+        public readonly double RadiusM, DetailDistance, Threshold;
+        public readonly int MinLevel, MaxLevel;
+
+        /* Values a sphere left unusable fall back to PQS's defaults. */
+        public PastGroundSplit(double radiusM, double minDetailDistance, double subdivisionThreshold, int minLevel, int maxLevel)
+        {
+            RadiusM = radiusM;
+            DetailDistance = minDetailDistance > 0 && !double.IsInfinity(minDetailDistance) ? minDetailDistance : StockDetailDistance;
+            Threshold = subdivisionThreshold > 0 && !double.IsInfinity(subdivisionThreshold) ? subdivisionThreshold : StockThreshold;
+            MaxLevel = maxLevel;
+            MinLevel = Math.Max(0, Math.Min(minLevel, maxLevel));
+        }
+
+        /* PQS.subdivisionThresholds: metres within which a quad at `level` is cut. */
+        public double ThresholdM(int level) => RadiusM * DetailDistance / Math.Pow(2, level) * Threshold;
+
+        /*
+         * PQ.gcDist: 1.3 times the distance round the body from the quad's
+         * middle, at an angle `angleRad` from the lens, plus the lens's
+         * height over the ground under it, less stock's angular interval,
+         * which works out at a few metres.
+         */
+        public double DistanceM(int level, double angleRad, double heightM)
+        {
+            double circumference = 6.2831854820251465 * RadiusM;
+            return angleRad * RadiusM * 1.3 + Math.Abs(heightM) - circumference * Math.Atan(Math.Pow(2, -level) / RadiusM);
+        }
+
+        public bool Splits(int level, double angleRad, double heightM) =>
+            level < MaxLevel && (level < MinLevel || DistanceM(level, angleRad, heightM) < ThresholdM(level));
     }
 
     /*
@@ -582,8 +651,8 @@ namespace Kerbcast
             public long Key;
             public bool Split;
             public bool Seen;
-            /* The angle from the lens to the nearest the tile can be, negative over it, and its bounds' half width. */
-            public double Gap, Half;
+            /* The angle from the lens to the nearest the tile can be, negative over it, its bounds' half width, and the angle to its middle. */
+            public double Gap, Half, Angle;
         }
 
         private readonly int _res, _verts, _skirt;
@@ -610,6 +679,7 @@ namespace Kerbcast
         private bool _sea;
         private PastGroundUv _uv;
         private int _surfaceFrom = int.MaxValue;
+        private PastGroundSplit _split;
 
         private double _lx, _ly, _lz;
         private bool _aimed;
@@ -674,7 +744,7 @@ namespace Kerbcast
         public int PreparedCount => _pathCursor;
 
         public int WantedCount => _wanted.Count;
-        public int ReadyCount => _tiles.Count - (_building != null ? 1 : 0);
+        public int ReadyCount => _tiles.Count - (_building != null && !_building.Ready ? 1 : 0);
 
         /* The lens's direction from the body's centre, and the angle round the body its ground reaches. */
         public double LensX { get; private set; }
@@ -687,13 +757,33 @@ namespace Kerbcast
         public double WorkMs { get; private set; }
 
         /*
+         * The time spent building since the ground last began again, at Reset
+         * or when SurfaceFrom changed, and the most of it any one Work took:
+         * what a rebuild cost in all, and in its worst frame.
+         */
+        public double RebuildMs { get; private set; }
+        public double RebuildWorstMs { get; private set; }
+
+        /* Tiles from this level on are built with SurfaceAt. */
+        public int SurfaceFrom => _surfaceFrom;
+
+        /* How tiles are cut, as given to Reset. */
+        public PastGroundSplit Split => _split;
+
+        /* How many of the tiles drawn are not yet built as SurfaceFrom asks: they show as they were until they are. */
+        public int Unstyled { get; private set; }
+
+        /*
          * Starts on a body, dropping everything built. `low` and `high` bound
          * its ground's distance from the centre. Tiles from level
-         * `surfaceFrom` on are built with SurfaceAt.
+         * `surfaceFrom` on are built with SurfaceAt. Tiles are cut as `split`
+         * says, PQS's defaults when there is none.
          */
-        public void Reset(PastGroundGrid grid, IPastGroundHeights heights, double low, double high, bool sea, PastGroundUv uv, int surfaceFrom = int.MaxValue)
+        public void Reset(PastGroundGrid grid, IPastGroundHeights heights, double low, double high, bool sea, PastGroundUv uv, int surfaceFrom = int.MaxValue,
+            PastGroundSplit? split = null)
         {
             _surfaceFrom = surfaceFrom;
+            _split = split ?? new PastGroundSplit(grid.Radius, PastGroundSplit.StockDetailDistance, PastGroundSplit.StockThreshold, PastGroundSplit.StockMinLevel, grid.MaxLevel);
             if (grid.Res != _res) throw new ArgumentException("grid cut differently from its tiles");
             _grid = grid;
             _heights = heights;
@@ -704,10 +794,30 @@ namespace Kerbcast
             _cache.Clear();
             Failure = null;
             Samples = 0;
-            WorkMs = 0;
+            WorkMs = RebuildMs = RebuildWorstMs = 0;
+            Unstyled = 0;
             DropAll();
             _pathCount = _pathCursor = 0;
         }
+
+        /*
+         * Has tiles from `level` on built with SurfaceAt, and the rest
+         * without, from now on. Tiles built the other way are built again in
+         * the order the lens wants them, each drawn as it was until its
+         * replacement is done, so nothing goes missing meanwhile.
+         */
+        public void SetSurfaceFrom(int level)
+        {
+            if (level == _surfaceFrom) return;
+            _surfaceFrom = level;
+            RebuildMs = RebuildWorstMs = 0;
+            _wantedCursor = 0;
+            _pathPlanned = false;
+            _pathFull = false;
+            _stale = true;
+        }
+
+        private bool Styled(PastGroundTile tile) => tile.Surface == PastGroundGrid.LevelOf(tile.Key) >= _surfaceFrom && !ReferenceEquals(tile, _building);
 
         private void DropAll()
         {
@@ -723,6 +833,7 @@ namespace Kerbcast
             _aimed = false;
             _pathPlanned = false;
             NearReady = Complete = Usable = false;
+            Unstyled = 0;
         }
 
         /*
@@ -811,8 +922,8 @@ namespace Kerbcast
             NearReady = Complete = Usable = false;
             for (int f = 0; f < 6; f++)
                 if (!ReadyAt(PastGroundGrid.Key(f, 0, 0, 0))) return;
-            Select(LensX, LensY, LensZ, _planAbove, Reach, true);
-            int ring = 0, full = 0;
+            Select(LensX, LensY, LensZ, _planHeight, Reach, true);
+            int ring = 0, full = 0, unstyled = 0;
             bool usable = true;
             for (int i = 0; i < _nodes.Count; i++)
             {
@@ -824,12 +935,14 @@ namespace Kerbcast
                 for (int e = 0; e < 4; e++)
                     if (!_exists.Contains(_grid.Neighbour(node.Key, e))) stitch |= 1 << e;
                 Drawn.Add(new PastGroundDraw { Tile = tile, Stitch = stitch });
+                if (!Styled(tile)) unstyled++;
                 if (_leaves.Contains(node.Key)) full++;
                 if (_ring.Contains(node.Key)) ring++;
                 usable &= node.Gap > 0 || PastGroundGrid.LevelOf(node.Key) == _grid.MaxLevel
                     || Math.Sqrt(2) * node.Half * _grid.Radius <= PastGroundMath.Close * _planAbove;
             }
             Usable = usable;
+            Unstyled = unstyled;
             Complete = full == _wantedLeaves && Drawn.Count == full;
             NearReady = ring == _ring.Count;
         }
@@ -847,7 +960,8 @@ namespace Kerbcast
         private readonly HashSet<long> _ring = new HashSet<long>();
         private readonly HashSet<long> _first = new HashSet<long>();
         private readonly HashSet<long> _cutFirst = new HashSet<long>();
-        private double _planReach, _planAbove;
+        /* `_planHeight` is the lens's height over the ground under it as stock takes it, with no sea. */
+        private double _planReach, _planAbove, _planHeight;
 
         /* The tiles a lens at a point wants, in the order to build them. False when the ground there has no usable height. */
         private bool Plan(double x, double y, double z, List<long> wanted, out int leaves, out double above)
@@ -865,15 +979,17 @@ namespace Kerbcast
             {
                 Close();
             }
+            double height = l - ground;
             if (_sea) ground = Math.Max(ground, _grid.Radius);
             above = Math.Max(0, l - ground);
             double reach = PastGroundMath.ReachRad(l, _low, _high);
-            Select(x / l, y / l, z / l, above, reach, false);
+            Select(x / l, y / l, z / l, height, reach, false);
             bool lens = ReferenceEquals(wanted, _wanted);
             if (lens)
             {
                 _planReach = reach;
                 _planAbove = above;
+                _planHeight = height;
                 _leaves.Clear();
                 _ring.Clear();
             }
@@ -929,15 +1045,15 @@ namespace Kerbcast
 
         /*
          * Fills `_nodes`, level by level, with the tiles a lens in a unit
-         * direction, `above` metres over its ground, calls for. A tile is cut
-         * only when the tiles across its four edges are there at its own
+         * direction, `height` metres over its ground, calls for: those
+         * stock's rule (PastGroundSplit) cuts. A tile is cut only when the tiles across its four edges are there at its own
          * size, which keeps neighbours within one level; with `readyOnly`,
          * also only when the parts it would show are built. Tiles past the
          * reach are cut too, unseen and never built, so ground at the rim is
          * not held coarse by them. The coarsest six always count as seen,
          * since every fallback rests on them.
          */
-        private void Select(double lx, double ly, double lz, double above, double reach, bool readyOnly)
+        private void Select(double lx, double ly, double lz, double height, double reach, bool readyOnly)
         {
             _nodes.Clear();
             _exists.Clear();
@@ -946,11 +1062,7 @@ namespace Kerbcast
             {
                 var node = _nodes[i];
                 int level = PastGroundGrid.LevelOf(node.Key);
-                if (level >= _grid.MaxLevel) continue;
-                /* A tile's own width, not its level's: those at a cube corner are under half the size of those mid face. */
-                double arc = Math.Max(0, node.Gap) * _grid.Radius;
-                double near = PastGroundMath.Detail * Math.Sqrt(2) * node.Half * _grid.Radius;
-                if (!(arc * arc + above * above < near * near)) continue;
+                if (level >= _grid.MaxLevel || !_split.Splits(level, node.Angle, height)) continue;
                 bool cut = true;
                 for (int e = 0; e < 4 && cut; e++) cut = _exists.Contains(_grid.Neighbour(node.Key, e));
                 if (!cut) continue;
@@ -975,8 +1087,8 @@ namespace Kerbcast
         private Node At(long key, double lx, double ly, double lz, double reach)
         {
             _grid.Bounds(key, out double x, out double y, out double z, out double half);
-            double gap = PastGroundMath.AngleRad(x, y, z, lx, ly, lz) - half;
-            return new Node { Key = key, Gap = gap, Half = half, Seen = gap <= reach };
+            double angle = PastGroundMath.AngleRad(x, y, z, lx, ly, lz), gap = angle - half;
+            return new Node { Key = key, Gap = gap, Half = half, Angle = angle, Seen = gap <= reach };
         }
 
         /*
@@ -1026,7 +1138,10 @@ namespace Kerbcast
             finally
             {
                 Close();
-                WorkMs += _clockMs() - start;
+                double spent = _clockMs() - start;
+                WorkMs += spent;
+                RebuildMs += spent;
+                RebuildWorstMs = Math.Max(RebuildWorstMs, spent);
             }
         }
 
@@ -1035,8 +1150,10 @@ namespace Kerbcast
         {
             if (_aimed)
                 for (; _wantedCursor < _wanted.Count; _wantedCursor++)
-                    if (!_tiles.ContainsKey(_wanted[_wantedCursor]))
-                        return Start(_wanted[_wantedCursor], true);
+                {
+                    if (!_tiles.TryGetValue(_wanted[_wantedCursor], out var had)) return Start(_wanted[_wantedCursor], true);
+                    if (had.Ready && !Styled(had)) return Rebuild(had);
+                }
             if (_pathCursor >= _pathCount || _pathFull) return false;
             if (!_pathPlanned)
             {
@@ -1059,6 +1176,7 @@ namespace Kerbcast
                     _pathFull = true;
                     return false;
                 }
+                if (tile.Ready && !Styled(tile)) return Rebuild(tile);
                 tile.PathGen = _pathGen;
                 tile.PathIndex = _pathCursor;
             }
@@ -1083,6 +1201,15 @@ namespace Kerbcast
             tile.X = x * _grid.Radius;
             tile.Y = y * _grid.Radius;
             tile.Z = z * _grid.Radius;
+            _building = tile;
+            _cursor = 0;
+            return true;
+        }
+
+        /* Builds a ready tile again in its own slot, as SurfaceFrom now asks. It stays ready, and is drawn as it was, until Finish hands the new one over. */
+        private bool Rebuild(PastGroundTile tile)
+        {
+            tile.Surface = PastGroundGrid.LevelOf(tile.Key) >= _surfaceFrom;
             _building = tile;
             _cursor = 0;
             return true;

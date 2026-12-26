@@ -63,6 +63,18 @@ namespace Kerbcast
         )]
         public bool StationDetailedGround;
 
+        /* In a picture of an earlier moment, ground seen from under the height
+           where stock draws its terrain whole takes the terrain's own look
+           (PastGround). Off, only the finest of it does, as before. */
+        [GameParameters.CustomParameterUI(
+            "Earlier moments: game's ground look",
+            toolTip =
+                "In a picture of an earlier moment, draw the ground as the game draws its terrain at your " +
+                "terrain settings, whenever the camera is low enough for the game to draw it. Off, ground " +
+                "away from the camera looks like the planet seen from space, which costs less frame time."
+        )]
+        public bool PastGroundTerrainLook = true;
+
         /* A one-shot: KerbcastCore releases the scene's command lock and clears
            any reservation, then unticks it. The way out when a mod that locks
            the command cameras has stopped answering. */
