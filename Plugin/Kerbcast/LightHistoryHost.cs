@@ -78,8 +78,11 @@ namespace Kerbcast
         private long _statesGeneration = -1;
         private bool _savedStatesTaken;
         private readonly Dictionary<int, BodyTicks> _bodyTicks = new Dictionary<int, BodyTicks>();
-        /* Each body's orbit as first seen this session: the Kepler path a body is checked against. */
+        /* Each body's orbit as first seen, and when: the Kepler path a body is checked against, kept through scene changes in one game. */
         private readonly Dictionary<int, Orbit> _firstOrbit = new Dictionary<int, Orbit>();
+        private readonly Dictionary<int, double> _firstSeenUt = new Dictionary<int, double>();
+        private int _firstSeenGame = -1;
+        private int _firstSeenBodies = -1;
         /* The planetarium walks the bodies in this order, and each one's offset was written under this rotation. */
         private readonly List<int> _updateOrder = new List<int>();
         private DQuat[] _writtenUnder = new DQuat[0];
@@ -770,6 +773,11 @@ namespace Kerbcast
         private void ObserveBodies(double ut, DQuat deRot)
         {
             if (!WrittenUnder(deRot.Conjugate)) return;
+            if (History.Games != _firstSeenGame)
+            {
+                ForgetFirstSeen();
+                _firstSeenGame = History.Games;
+            }
             foreach (var b in FlightGlobals.Bodies)
             {
                 if (b == null || b.orbit == null || b.referenceBody == null || b.referenceBody == b) continue;
@@ -777,7 +785,10 @@ namespace Kerbcast
                 var written = index < _writtenUnder.Length ? _writtenUnder[index].Conjugate : deRot;
                 var p = written.Rotate(D(b.position - b.referenceBody.position));
                 if (!_firstOrbit.TryGetValue(index, out var first) || first.referenceBody != b.referenceBody)
+                {
                     _firstOrbit[index] = first = new Orbit(b.orbit);
+                    _firstSeenUt[index] = ut;
+                }
                 /* The orbit driver's own read, under the rotation as it stands now, so a body on its path matches to rounding. */
                 first.UpdateFromUT(ut);
                 double off = (p - deRot.Rotate(D(first.pos.xzy))).Magnitude;
@@ -794,7 +805,19 @@ namespace Kerbcast
                         Velocity = (p - k.P0) * (1.0 / (ut - k.Ut0)),
                         Attitude = DQuat.Identity,
                     };
-                    History.ObserveBody(index, s, Math.Max(off, k.OffM));
+                    double offM = Math.Max(off, k.OffM);
+                    HistoryState? seed = null;
+                    if (offM > LightHistoryMath.PositionToleranceM && !History.IsOffKepler(index) && _firstSeenUt.TryGetValue(index, out double seenUt))
+                        seed = new HistoryState
+                        {
+                            Ut = seenUt,
+                            Body = s.Body,
+                            Kind = HistoryKind.Conic,
+                            Position = deRot.Rotate(D(first.getRelativePositionAtUT(seenUt).xzy)),
+                            Velocity = deRot.Rotate(D(first.getOrbitalVelocityAtUT(seenUt).xzy)),
+                            Attitude = DQuat.Identity,
+                        };
+                    History.ObserveBody(index, s, offM, seed);
                 }
                 _bodyTicks[index] = new BodyTicks { Count = Math.Min(k.Count + 1, 2), Ut0 = k.Ut1, P0 = k.P1, Ut1 = ut, P1 = p, OffM = off };
             }
@@ -888,7 +911,8 @@ namespace Kerbcast
             }
             History.SetBodies(bodies);
             History.SystemDiameterM = 2 * reach;
-            _firstOrbit.Clear();
+            if (list.Count != _firstSeenBodies) ForgetFirstSeen();
+            _firstSeenBodies = list.Count;
             Debug.Log($"{Tag} {list.Count} bodies, system diameter {2 * reach / 1e9:F1} Gm, horizon {History.HorizonS:F0} s, "
                 + $"memory cap {History.MemoryCapBytes / (1024 * 1024)} MB, bodiesOffKepler={History.BodiesOffKepler}");
         }
@@ -1283,12 +1307,42 @@ namespace Kerbcast
 
         private void OnRewound(double ut)
         {
+            ForgetFirstSeen(ut);
             _bodyTicks.Clear();
             _nextPackedCheck.Clear();
             KeptCameraStore.TimeWentBack(ut);
         }
 
-        private void OnGameStatePostLoad(ConfigNode node) => _reconcilePending = true;
+        private void OnGameStatePostLoad(ConfigNode node)
+        {
+            _reconcilePending = true;
+            ForgetFirstSeen(double.NegativeInfinity);
+        }
+
+        /*
+         * Forgets the first sight of each body not yet off its Kepler path that
+         * came after `ut`, so it is seen afresh from there; every first sight
+         * with no `ut`. A latched body keeps it: its track already starts there.
+         */
+        private void ForgetFirstSeen(double ut = double.NaN)
+        {
+            if (double.IsNaN(ut))
+            {
+                _firstOrbit.Clear();
+                _firstSeenUt.Clear();
+                return;
+            }
+            _forget.Clear();
+            foreach (var kv in _firstSeenUt)
+                if (kv.Value > ut && !History.IsOffKepler(kv.Key)) _forget.Add(kv.Key);
+            foreach (int i in _forget)
+            {
+                _firstOrbit.Remove(i);
+                _firstSeenUt.Remove(i);
+            }
+        }
+
+        private readonly List<int> _forget = new List<int>();
 
         private void OnSceneLoadRequested(GameScenes scene)
         {

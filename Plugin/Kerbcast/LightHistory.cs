@@ -505,15 +505,23 @@ namespace Kerbcast
          * it was last seen from where its Kepler orbit as first seen puts it. A
          * body that departs by more than the position tolerance is latched off
          * Kepler for the session and sampled through the gate from then on; one
-         * that never departs gets no track and is read from its orbit. Returns
-         * whether an entry was added.
+         * that never departs gets no track and is read from its orbit. `seed`
+         * is where that first-seen orbit put the body when it was first seen:
+         * on the latch it starts an empty track, so the instants from first
+         * sight to the latch read the path the body kept to then rather than
+         * its present orbit. Returns whether an entry was added.
          */
-        public bool ObserveBody(int index, in HistoryState s, double offKeplerM)
+        public bool ObserveBody(int index, in HistoryState s, double offKeplerM, HistoryState? seed = null)
         {
             if (!_offKepler.Contains(index))
             {
                 if (!(offKeplerM > LightHistoryMath.PositionToleranceM)) return false;
                 _offKepler.Add(index);
+                if (seed.HasValue && seed.Value.Ut < s.Ut)
+                {
+                    var t = GetOrCreate(BodyKey(index), seed.Value.Ut);
+                    if (!t.HasEntries) Append(t, seed.Value.ToEntry(HistoryReason.Start));
+                }
             }
             return SampleBody(index, s);
         }
@@ -1447,7 +1455,11 @@ namespace Kerbcast
             ClearHistory();
             _offKepler.Clear();
             SlowestLightSpeed = _lightSpeed;
+            Games++;
         }
+
+        /* How many times the ring has been cleared for another game, so a holder of per-game state can tell. */
+        public int Games { get; private set; }
 
         private void ClearHistory()
         {

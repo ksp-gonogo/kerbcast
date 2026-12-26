@@ -511,6 +511,44 @@ PartRecord[] Parts(uint first, int count)
     Check(g.IsOffKepler(Mun), "a latched body");
     g.Clear();
     Check(!g.IsOffKepler(Mun) && g.BodiesOffKepler == 0, "is forgotten when the ring is cleared for another game");
+    Check(g.Games == 1, "and the ring counts the game it was cleared for");
+}
+
+/* ---- A body latched off its Kepler path keeps its first-seen path back to first sight ---- */
+{
+    var mr = new DVec3(12000000, 0, 0); var mv = new DVec3(0, Math.Sqrt(MuKerbin / 12000000), 0);
+    var seed = State(0, Kerbin, mr, mv);
+    var stock = NewRing();
+    for (double t = Tick; t < 300; t += Tick)
+    {
+        LightHistoryMath.Kepler(mr, mv, MuKerbin, t, out var at, out var vel);
+        stock.ObserveBody(Mun, State(t, Kerbin, at, vel), 0, seed);
+    }
+    Check(stock.Track(LightHistory.BodyKey(Mun)) == null && stock.BodiesOffKepler == 0, "a body that keeps to its first-seen path gets no track, seed or not");
+
+    /* The body keeps to its first-seen orbit for 300 s, then a tick puts it 2 m off. */
+    var h = NewRing();
+    LightHistoryMath.Kepler(mr, mv, MuKerbin, 300, out var r300, out var v300);
+    var off = r300 + new DVec3(0, 0, 2);
+    h.ObserveBody(Mun, State(300, Kerbin, off, v300), 2, seed);
+    var track = h.Track(LightHistory.BodyKey(Mun));
+    double worst = 0;
+    bool read = true;
+    for (double t = 10; t < 300; t += 10)
+    {
+        LightHistoryMath.Kepler(mr, mv, MuKerbin, t, out var truth, out _);
+        read &= h.TryBodyStateAt(Mun, t, out var s);
+        if (read) worst = Math.Max(worst, (s.Position - truth).Magnitude);
+    }
+    Console.WriteLine($"     a body latched at 300 s reads back on its first-seen path within {worst:F3} m from first sight");
+    Check(track != null && track.EntryCount >= 2 && read && worst < LightHistoryMath.PositionToleranceM,
+        "on the latch the first-seen path starts its track, so instants from first sight read it instead of its present orbit");
+    Check(h.TryBodyStateAt(Mun, 300, out var latched) && (latched.Position - off).Magnitude < 1e-6, "and the latch tick reads where the game had it");
+
+    var later = NewRing();
+    later.SampleBody(Mun, State(200, Kerbin, mr, mv));
+    later.ObserveBody(Mun, State(300, Kerbin, off, v300), 2, seed);
+    Check(!later.TryBodyStateAt(Mun, 100, out _), "a track that already has entries takes no seed before them");
 }
 
 /* ---- A craft off rails under inverse rotation: the frame its orbit was rebuilt under ---- */
