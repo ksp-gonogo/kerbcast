@@ -8,6 +8,7 @@ import {
   ErrorCode,
   ErrorSource,
   Layer,
+  NetworkNameMatch,
   type LensLevelsPayload,
   QualityPreset,
   TrackMode,
@@ -3574,6 +3575,43 @@ describe("KerbcastClient.inboundVideoStats", () => {
       expect(plain.supportsNetworks).toBe(false);
       const able = await withNetworks(new MockSidecar().withNetworks());
       expect(able.supportsNetworks).toBe(true);
+      expect(plain.supportsNetworkRules).toBe(false);
+      expect(able.supportsNetworkRules).toBe(true);
+    });
+
+    it("saveNetwork sends a rule and lists the craft it matches apart from the named vantages", async () => {
+      const relay = (persistentId: number) => ({ vantage: { kind: CommandVantageKind.Vessel, persistentId }, fallback: false });
+      const sidecar = new MockSidecar().withNetworks([], {
+        onSave: (def) => {
+          def.ruleMembers = [relay(5), relay(300)];
+          return undefined;
+        },
+      });
+      const client = await withNetworks(sidecar);
+      const rule = { vesselTypes: ["Relay"], relayAntenna: true };
+      await client.saveNetwork({ name: "Relays", vantages: [station("KSC")], rule });
+      expect(sidecar.lastCommand("save-network")?.content.rule).toEqual(rule);
+      const [def] = client.networks();
+      expect(def.vantages).toHaveLength(1);
+      expect(def.rule).toEqual(rule);
+      expect(def.ruleMembers?.map((m) => m.vantage.persistentId)).toEqual([5, 300]);
+      await expect(client.saveNetwork({ vantages: [station("KSC")], rule: {} })).rejects.toMatchObject({ code: "badRule" });
+    });
+
+    it("keeps a stored rule when an edit leaves it out, removes it on null, and lets a rule stand alone", async () => {
+      const sidecar = new MockSidecar().withNetworks();
+      const client = await withNetworks(sidecar);
+      const rule = { name: { match: NetworkNameMatch.StartsWith, text: "Relay" } };
+      const { networkId } = await client.saveNetwork({ name: "Relays", vantages: [], rule });
+      expect(sidecar.lastCommand("save-network")?.content.vantages).toEqual([]);
+      const rev = () => client.networks().find((n) => n.networkId === networkId)?.revision;
+      await client.saveNetwork({ networkId, baseRevision: rev(), name: "Renamed", vantages: [station("KSC")] });
+      expect(sidecar.lastCommand("save-network")?.content).not.toHaveProperty("rule");
+      expect(client.networks().find((n) => n.networkId === networkId)?.rule).toEqual(rule);
+      await client.saveNetwork({ networkId, baseRevision: rev(), vantages: [station("KSC")], rule: null });
+      expect(sidecar.lastCommand("save-network")?.content.rule).toBeNull();
+      expect(client.networks().find((n) => n.networkId === networkId)?.rule).toBeUndefined();
+      await expect(client.saveNetwork({ vantages: [], rule: null })).rejects.toMatchObject({ code: "noVantages" });
     });
 
     it("keeps the definitions and emits networks", async () => {

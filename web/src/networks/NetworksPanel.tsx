@@ -4,7 +4,7 @@
  * camera that runs it) and holds the create and edit form.
  */
 
-import { CommandAimKind, CommandVantageKind } from "@ksp-gonogo/kerbcast";
+import { CommandAimKind, CommandVantageKind, countRuleMatches, craftMatchesRule, NetworkNameMatch } from "@ksp-gonogo/kerbcast";
 import type {
   CameraState,
   CatalogStation,
@@ -12,6 +12,7 @@ import type {
   CommandAim,
   CommandVantage,
   NetworkDefinition,
+  NetworkRule,
   NetworkVantageSpec,
   SiteCatalogPayload,
 } from "@ksp-gonogo/kerbcast";
@@ -27,11 +28,15 @@ import {
   formatLatLon,
   HIDDEN_VESSEL_TYPES,
   MAX_NAME_LENGTH,
+  MAX_RULE_NAME_LENGTH,
   MAX_VANTAGES,
   memberStates,
+  nameMatchWords,
   networkCamera,
   networkStatus,
   requestErrorText,
+  RULE_VESSEL_TYPES,
+  ruleDescription,
   situationText,
   sortVesselTypes,
   stationKey,
@@ -257,6 +262,12 @@ function NetworkCard({ def, catalog, camera, onEdit, onShowInGrid, inGrid, locke
       <CardMeta>
         Watches {watch.text}
         {watch.missing && <StateChip $tone="muted"> · No target</StateChip>}
+        {def.rule && (
+          <>
+            <br />
+            Also takes in {ruleDescription(def.rule)}
+          </>
+        )}
         {onAir && (
           <>
             <br />
@@ -273,29 +284,29 @@ function NetworkCard({ def, catalog, camera, onEdit, onShowInGrid, inGrid, locke
         )}
       </CardMeta>
       <Members>
-        {def.vantages.map((spec, i) => {
-          const member = live[i];
-          const text =
-            status === "notRunning" ? null : vantageStateText(member?.state ?? "pending", member?.occluder);
-          const name = member?.label || vantageName(spec.vantage, spec.label, catalog);
-          return (
-            <Member key={`${i}:${vantageKey(spec.vantage)}`} $active={member?.active === true} title={text?.long}>
-              <MemberIcon aria-hidden="true">
-                {spec.vantage.kind === CommandVantageKind.Vessel ? (
-                  <Satellite size={12} strokeWidth={1.75} />
-                ) : (
-                  <RadioTower size={12} strokeWidth={1.75} />
-                )}
-              </MemberIcon>
-              <MemberName>
-                {name}
-                {spec.fallback && <Tag>fallback</Tag>}
-              </MemberName>
-              {member?.active && <ActiveMark>{status === "noView" ? "HOLDING" : "ON AIR"}</ActiveMark>}
-              {text && <StateChip $tone={text.tone}>{text.short}</StateChip>}
-            </Member>
-          );
-        })}
+        {def.vantages.map((spec, i) => (
+          <MemberRow key={`${i}:${vantageKey(spec.vantage)}`} spec={spec} member={live[i]} status={status} catalog={catalog} />
+        ))}
+        {def.rule && (
+          <>
+            <RuleHead>By rule</RuleHead>
+            {(def.ruleMembers ?? []).map((spec, i) => (
+              <MemberRow
+                key={`rule:${vantageKey(spec.vantage)}`}
+                spec={spec}
+                member={live[def.vantages.length + i]}
+                status={status}
+                catalog={catalog}
+              />
+            ))}
+            {(def.ruleMembers ?? []).length === 0 && <RuleNote>No craft match yet. One that does joins by itself</RuleNote>}
+            {(def.ruleMembersOmitted ?? 0) > 0 && (
+              <RuleNote>
+                {def.ruleMembersOmitted} more match, past the {MAX_VANTAGES} member limit
+              </RuleNote>
+            )}
+          </>
+        )}
       </Members>
       {confirming ? (
         <ConfirmRow role="group" aria-label="Confirm delete">
@@ -345,6 +356,71 @@ function NetworkCard({ def, catalog, camera, onEdit, onShowInGrid, inGrid, locke
   );
 }
 
+function MemberRow({
+  spec,
+  member,
+  status,
+  catalog,
+}: {
+  spec: NetworkVantageSpec;
+  member: ReturnType<typeof memberStates>[number];
+  status: ReturnType<typeof networkStatus>;
+  catalog: SiteCatalogPayload | null;
+}): React.JSX.Element {
+  const text = status === "notRunning" ? null : vantageStateText(member?.state ?? "pending", member?.occluder);
+  const name = member?.label || vantageName(spec.vantage, spec.label, catalog);
+  return (
+    <Member $active={member?.active === true} title={text?.long}>
+      <MemberIcon aria-hidden="true">
+        {spec.vantage.kind === CommandVantageKind.Vessel ? (
+          <Satellite size={12} strokeWidth={1.75} />
+        ) : (
+          <RadioTower size={12} strokeWidth={1.75} />
+        )}
+      </MemberIcon>
+      <MemberName>
+        {name}
+        {spec.fallback && <Tag>fallback</Tag>}
+      </MemberName>
+      {member?.active && <ActiveMark>{status === "noView" ? "HOLDING" : "ON AIR"}</ActiveMark>}
+      {text && <StateChip $tone={text.tone}>{text.short}</StateChip>}
+    </Member>
+  );
+}
+
+type RelayChoice = "any" | "has" | "none";
+type NameChoice = "any" | NetworkNameMatch;
+
+/** The rule part of the form. `on` false saves no rule. */
+interface RuleForm {
+  on: boolean;
+  types: string[];
+  relay: RelayChoice;
+  nameMatch: NameChoice;
+  nameText: string;
+}
+
+function ruleFormFrom(rule: NetworkRule | undefined): RuleForm {
+  return {
+    on: rule !== undefined,
+    types: rule?.vesselTypes ?? [],
+    relay: rule?.relayAntenna === true ? "has" : rule?.relayAntenna === false ? "none" : "any",
+    nameMatch: rule?.name?.match ?? "any",
+    nameText: rule?.name?.text ?? "",
+  };
+}
+
+/** The rule the form describes, or null when it is off or asks nothing yet. */
+function ruleOf(r: RuleForm): NetworkRule | null {
+  if (!r.on) return null;
+  const rule: NetworkRule = {
+    ...(r.types.length > 0 ? { vesselTypes: r.types } : {}),
+    ...(r.relay !== "any" ? { relayAntenna: r.relay === "has" } : {}),
+    ...(r.nameMatch !== "any" && r.nameText.trim() ? { name: { match: r.nameMatch, text: r.nameText.trim() } } : {}),
+  };
+  return Object.keys(rule).length > 0 ? rule : null;
+}
+
 /** Everything the form edits, read from a definition (or blank for a new one). */
 interface FormState {
   name: string;
@@ -355,6 +431,7 @@ interface FormState {
   fallback: string;
   /** The saved spec behind each key, so an edit keeps labels and placement it does not show. */
   priors: Map<string, NetworkVantageSpec>;
+  rule: RuleForm;
   base: NetworkDefinition | null;
 }
 
@@ -372,6 +449,7 @@ function formStateFrom(def: NetworkDefinition | null): FormState {
     selected: [...priors.keys()],
     fallback: fallbackSpec ? vantageKey(fallbackSpec.vantage) : "",
     priors,
+    rule: ruleFormFrom(def?.rule),
     base: def,
   };
 }
@@ -382,7 +460,8 @@ function sameEntries(a: FormState, b: FormState): boolean {
     a.name === b.name &&
     a.watch === b.watch &&
     a.fallback === b.fallback &&
-    [...a.selected].sort().join("\n") === [...b.selected].sort().join("\n")
+    [...a.selected].sort().join("\n") === [...b.selected].sort().join("\n") &&
+    JSON.stringify(ruleOf(a.rule)) === JSON.stringify(ruleOf(b.rule))
   );
 }
 
@@ -478,6 +557,11 @@ function NetworkForm({ catalog, editing, gone, dirtyRef, onDone, locked }: Netwo
   const stationCount = stations.filter((s) => selected.has(stationKey(s.nodeName))).length;
   const vesselCount = vessels.filter((v) => selected.has(vesselKey(v.persistentId))).length;
   const total = form.selected.length;
+  const rulesSupported = client.supportsNetworkRules;
+  const rule = ruleOf(form.rule);
+  /* On but asking nothing (or a name choice with no text) is not yet a rule. */
+  const ruleIncomplete = form.rule.on && (rule === null || (form.rule.nameMatch !== "any" && !form.rule.nameText.trim()));
+  const setRule = (patch: Partial<RuleForm>) => setForm((f) => ({ ...f, rule: { ...f.rule, ...patch } }));
 
   const memberLabel = (k: string): string => {
     const spec = form.priors.get(k);
@@ -512,6 +596,8 @@ function NetworkForm({ catalog, editing, gone, dirtyRef, onDone, locked }: Netwo
         ...(name ? { name } : {}),
         ...(watch ? { watch } : {}),
         vantages,
+        /* Left out, an edit keeps the stored rule; null takes it away. */
+        ...(rule ? { rule } : base?.rule && rulesSupported ? { rule: null } : {}),
         ...(base?.options ? { options: base.options } : {}),
       }, base ? {} : { token: createToken.current });
       onDone();
@@ -675,6 +761,10 @@ function NetworkForm({ catalog, editing, gone, dirtyRef, onDone, locked }: Netwo
           <FieldHint>Add all takes the craft listed now. Craft launched later are not added</FieldHint>
         </Section>
 
+        {rulesSupported && (
+          <RuleSection rule={form.rule} onChange={setRule} vessels={vessels} omitted={catalog?.vesselsOmitted ?? 0} named={selected} />
+        )}
+
         <Field>
           <FieldLabel htmlFor="kc-net-fallback">When no member can see the craft</FieldLabel>
           <Select id="kc-net-fallback" value={form.fallback} onChange={(e) => { const fallback = e.target.value; setForm((f) => ({ ...f, fallback })); }}>
@@ -689,20 +779,150 @@ function NetworkForm({ catalog, editing, gone, dirtyRef, onDone, locked }: Netwo
       </Body>
       <FormFoot>
         <Count $over={total > MAX_VANTAGES}>
-          {total} of {MAX_VANTAGES} members
+          {total} of {MAX_VANTAGES} members{rule ? ", plus the rule's" : ""}
         </Count>
         {error && <ErrorText role="alert">{error}</ErrorText>}
         <Actions>
           <GhostButton type="button" onClick={onDone}>
             Cancel
           </GhostButton>
-          <PrimaryButton type="button" disabled={busy || gone || locked || total === 0 || total > MAX_VANTAGES} onClick={() => void submit()}>
+          <PrimaryButton type="button" disabled={busy || gone || locked || (total === 0 && !rule) || ruleIncomplete || total > MAX_VANTAGES} onClick={() => void submit()}>
             <Check size={13} strokeWidth={2} aria-hidden="true" />
             {isEdit ? "Save" : "Create network"}
           </PrimaryButton>
         </Actions>
       </FormFoot>
     </>
+  );
+}
+
+/*
+ * The rule: craft types, a relay antenna and a name, each counted on its own
+ * against the craft listed now, and the craft the whole rule takes.
+ */
+function RuleSection({
+  rule,
+  onChange,
+  vessels,
+  omitted,
+  named,
+}: {
+  rule: RuleForm;
+  onChange: (patch: Partial<RuleForm>) => void;
+  vessels: ReadonlyArray<CatalogVessel>;
+  omitted: number;
+  named: ReadonlySet<string>;
+}): React.JSX.Element {
+  const asked = ruleOf(rule);
+  const counts = asked ? countRuleMatches(asked, vessels) : null;
+  const matches = asked ? vessels.filter((v) => craftMatchesRule(asked, v)) : [];
+  /* The counts are of the listed craft, which a long list cuts short. */
+  const atLeast = omitted > 0 ? "at least " : "";
+  const countText = (n: number | undefined) => (n === undefined ? null : `${atLeast}${n} craft`);
+  const toggleType = (t: string) =>
+    onChange({ types: rule.types.includes(t) ? rule.types.filter((x) => x !== t) : [...rule.types, t] });
+  const shown = matches.slice(0, 8);
+  return (
+    <Section aria-label="Craft by rule">
+      <InlineToggle>
+        <Checkbox type="checkbox" checked={rule.on} onChange={(e) => onChange({ on: e.target.checked })} />
+        Also take in craft by rule
+      </InlineToggle>
+      {rule.on && (
+        <>
+          <FieldHint>
+            Craft that match join by themselves, including ones launched later, and leave when they are gone. Every part
+            you set must match
+          </FieldHint>
+          <Field>
+            <SectionHead>
+              <SectionLabel>Craft types</SectionLabel>
+              <Count>{rule.types.length === 0 ? "Any type" : countText(counts?.vesselTypes)}</Count>
+            </SectionHead>
+            <Chips role="group" aria-label="Rule craft types">
+              {RULE_VESSEL_TYPES.map((t) => (
+                <Chip key={t} type="button" aria-pressed={rule.types.includes(t)} $on={rule.types.includes(t)} onClick={() => toggleType(t)}>
+                  {typeLabel(t)}
+                </Chip>
+              ))}
+            </Chips>
+          </Field>
+          <Field>
+            <SectionHead>
+              <FieldLabel htmlFor="kc-net-rule-relay">Relay antenna</FieldLabel>
+              {rule.relay !== "any" && <Count>{countText(counts?.relayAntenna)}</Count>}
+            </SectionHead>
+            <Select
+              id="kc-net-rule-relay"
+              value={rule.relay}
+              onChange={(e) => onChange({ relay: e.target.value as RelayChoice })}
+            >
+              <option value="any">Any</option>
+              <option value="has">Has a relay antenna</option>
+              <option value="none">Has no relay antenna</option>
+            </Select>
+          </Field>
+          <Field>
+            <SectionHead>
+              <FieldLabel htmlFor="kc-net-rule-name">Craft name</FieldLabel>
+              {rule.nameMatch !== "any" && rule.nameText.trim() && <Count>{countText(counts?.name)}</Count>}
+            </SectionHead>
+            <NameRow>
+              <Select
+                aria-label="How the craft name matches"
+                value={rule.nameMatch}
+                onChange={(e) => onChange({ nameMatch: e.target.value as NameChoice })}
+              >
+                <option value="any">Any name</option>
+                {[NetworkNameMatch.StartsWith, NetworkNameMatch.Contains, NetworkNameMatch.EndsWith].map((m) => (
+                  <option key={m} value={m}>
+                    {nameMatchWords(m).replace(/^./, (c) => c.toUpperCase())}
+                  </option>
+                ))}
+              </Select>
+              <TextInput
+                id="kc-net-rule-name"
+                value={rule.nameText}
+                maxLength={MAX_RULE_NAME_LENGTH}
+                disabled={rule.nameMatch === "any"}
+                placeholder="Relay"
+                onChange={(e) => onChange({ nameText: e.target.value.slice(0, MAX_RULE_NAME_LENGTH) })}
+              />
+            </NameRow>
+            <FieldHint>Plain text, not case sensitive</FieldHint>
+          </Field>
+          <Field aria-live="polite">
+            {asked ? (
+              <>
+                <SectionHead>
+                  <SectionLabel>Matches now</SectionLabel>
+                  <Count>{countText(counts?.all)}</Count>
+                </SectionHead>
+                {shown.length > 0 && (
+                  <Rows>
+                    {shown.map((v) => (
+                      <Row as="div" key={v.persistentId}>
+                        <RowText>
+                          <RowName>{v.name}</RowName>
+                          <RowSub>
+                            {typeLabel(v.vesselType)} · {v.body} · {situationText(v.situation)}
+                          </RowSub>
+                        </RowText>
+                        {named.has(vesselKey(v.persistentId)) && <Badge $tone="muted">Named</Badge>}
+                      </Row>
+                    ))}
+                    {matches.length > shown.length && <EmptyRow>and {matches.length - shown.length} more</EmptyRow>}
+                  </Rows>
+                )}
+                {!asked.vesselTypes?.includes("Debris") && <FieldHint>Debris is left out unless you pick it</FieldHint>}
+              </>
+            ) : (
+              <FieldHint>Set a craft type, relay antenna or name for the rule to take in craft</FieldHint>
+            )}
+          </Field>
+        </>
+      )}
+    </Section>
   );
 }
 
@@ -1050,6 +1270,31 @@ const ActiveMark = styled.span`
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--kc-accent);
+`;
+
+const RuleHead = styled.li`
+  padding: 0.3rem 0.7rem 0.15rem;
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--kc-text-muted);
+  border-top: 1px solid var(--kc-border-subtle);
+`;
+
+const RuleNote = styled.li`
+  padding: 0.3rem 0.7rem;
+  font-size: 0.68rem;
+  color: var(--kc-text-muted);
+`;
+
+const NameRow = styled.div`
+  display: flex;
+  gap: 0.4rem;
+
+  & > input {
+    flex: 1;
+  }
 `;
 
 const StateChip = styled.span<{ $tone: Tone }>`

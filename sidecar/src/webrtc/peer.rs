@@ -2064,6 +2064,7 @@ fn hello_payload(networks: bool) -> HelloPayload {
         renegotiate: Some(true),
         max_slots: Some(MAX_SLOTS_PER_PEER as u32),
         networks: Some(networks),
+        network_rules: Some(true),
     }
 }
 
@@ -2748,6 +2749,7 @@ mod tests {
     fn hello_offers_networks_only_when_the_plugin_reports_them() {
         assert_eq!(hello_payload(false).networks, Some(false));
         assert_eq!(hello_payload(true).networks, Some(true));
+        assert_eq!(hello_payload(false).network_rules, Some(true));
     }
 
     /// The browser's peer connection, with webrtc-rs's default codecs standing

@@ -225,11 +225,12 @@ VantageInput Seeing(double rangeM, double elevationDeg, double sunElevationDeg, 
     var craft = new List<CatalogVessel>();
     for (int i = 0; i < GroundStationList.MaxVessels + 5; i++)
         craft.Add(new CatalogVessel { PersistentId = (uint)(i + 1), Name = "Rock " + i, VesselType = i < 10 ? "SpaceObject" : "Debris", Body = "Kerbin", Situation = "ORBITING" });
-    craft.Add(new CatalogVessel { PersistentId = 9001, Name = "Relay \"A\"", VesselType = "Relay", Body = "Mun", Situation = "ORBITING", Loaded = false });
+    craft.Add(new CatalogVessel { PersistentId = 9001, Name = "Relay \"A\"", VesselType = "Relay", Body = "Mun", Situation = "ORBITING", Loaded = false, RelayAntenna = true });
     craft.Add(new CatalogVessel { PersistentId = 9002, Name = "Kerbal X", VesselType = "Ship", Body = "Kerbin", Situation = "FLYING", Loaded = true, Active = true });
     string craftJson = GroundStationList.Json(new GroundStation[0], craft);
-    Check(craftJson.Contains("\"vessels\":[{\"persistentId\":9002,\"name\":\"Kerbal X\",\"vesselType\":\"Ship\",\"body\":\"Kerbin\",\"situation\":\"FLYING\",\"loaded\":true,\"active\":true},"
+    Check(craftJson.Contains("\"vessels\":[{\"persistentId\":9002,\"name\":\"Kerbal X\",\"vesselType\":\"Ship\",\"body\":\"Kerbin\",\"situation\":\"FLYING\",\"loaded\":true,\"active\":true,\"relayAntenna\":false},"
         + "{\"persistentId\":9001,\"name\":\"Relay \\\"A\\\"\""), "the active craft leads, then craft that are not debris");
+    Check(craftJson.Contains("\"loaded\":false,\"active\":false,\"relayAntenna\":true}"), "a craft that can relay says so, for a rule's counts");
     Check(craftJson.EndsWith(",\"vesselsOmitted\":7}\n"), "past the cap debris and space objects are cut and counted");
 }
 

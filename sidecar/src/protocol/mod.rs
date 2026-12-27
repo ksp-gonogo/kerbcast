@@ -24,8 +24,18 @@
 //!
 //! Unit variants (e.g. `Hello`) emit just `{ "type": "hello" }`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use typeshare::typeshare;
+
+/// A field that tells absent (`None`, through `#[serde(default)]`) from
+/// `null` (`Some(None)`).
+fn present_or_null<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
 
 /// Layer mask. Mirrors `Kerbcast.CameraLayers` on the plugin side.
 /// Receiving clients use this for both the rendered-layer status reports
@@ -1479,6 +1489,11 @@ pub struct HelloPayload {
     /// 1.12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub networks: Option<bool>,
+    /// True when `SaveNetwork` takes a `rule` and `NetworkDefinitions`
+    /// lists its members, once `networks` is. Absent from older sidecars,
+    /// which drop a rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_rules: Option<bool>,
 }
 
 #[typeshare]
@@ -1575,6 +1590,10 @@ pub struct CatalogVessel {
     /// The craft the player is flying.
     #[serde(default)]
     pub active: bool,
+    /// Has an antenna that can relay, as a network rule's `relayAntenna`
+    /// reads it. Absent from games older than network rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_antenna: Option<bool>,
 }
 
 /// The places a command camera can stand, as the game has them now. Sent
@@ -1627,6 +1646,51 @@ pub struct NetworkOptionsSpec {
     pub margin_stops: Option<f64>,
 }
 
+/// Which craft a saved camera network takes in beside its named vantages,
+/// each as a `vessel` vantage for as long as it exists and matches, so a
+/// craft launched later joins and one that is gone leaves. Every term given
+/// must match, and a rule gives at least one.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkRule {
+    /// Craft of any of these KSP vessel types: `Relay`, `Probe`, `Station`,
+    /// `Ship`, `Base`, `Lander`, `Rover`, `Plane` and the rest of KSP's
+    /// `VesselType` names, without regard to case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vessel_types: Option<Vec<String>>,
+    /// True for craft with an antenna that can relay, loaded or not; false
+    /// for craft with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_antenna: Option<bool>,
+    /// Craft whose name starts with, holds or ends with a text. A renamed
+    /// craft is matched again by its new name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<NetworkNameRule>,
+}
+
+/// How a craft's name must hold a network rule's text.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NetworkNameMatch {
+    StartsWith,
+    Contains,
+    EndsWith,
+}
+
+/// A network rule's name term: literal text, with no wildcards, compared
+/// without regard to case.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkNameRule {
+    #[serde(rename = "match")]
+    pub match_kind: NetworkNameMatch,
+    /// 1 to 64 characters, trimmed.
+    pub text: String,
+}
+
 /// A camera network: one a viewer saved with the game, or one a mod made
 /// in game (`owner` set), which only that mod can change.
 #[typeshare]
@@ -1640,7 +1704,25 @@ pub struct NetworkDefinition {
     /// vessel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<CommandAim>,
+    /// The named vantages, as saved. Send these back to edit.
     pub vantages: Vec<NetworkVantageSpec>,
+    /// Absent for a network of named vantages only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<NetworkRule>,
+    /// The craft `rule` matches now, whether or not they can be shown yet,
+    /// as `vessel` vantages in persistentId order. A craft both named in
+    /// `vantages` and matched by the rule is listed once, as named, and left
+    /// out here. The camera cuts between `vantages` then these, at most 64
+    /// in all, and reports each by its `vessel:<persistentId>` site key as
+    /// it does a named craft. Craft joining or leaving never raises
+    /// `revision`, so an edit begun before still saves; each change comes
+    /// as a new `network-definitions`. Absent with no rule; never sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_members: Option<Vec<NetworkVantageSpec>>,
+    /// Craft `rule` matches that the 64 vantage limit left out of
+    /// `ruleMembers`. Absent when none were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_members_omitted: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<NetworkOptionsSpec>,
     /// Bumps on every change; send it back as `baseRevision` to edit.
@@ -1691,8 +1773,8 @@ pub struct NetworkResultPayload {
     pub network_id: Option<String>,
     /// Why it was refused: `notOwner`, `notFound`, `stale`, `noVantages`,
     /// `tooManyVantages`, `badVantage`, `badAim`, `badName`, `badNumber`,
-    /// `badToken`, `full`, `notRunning` (the game could not start its
-    /// camera) or `writeFailed`. A refusal changes nothing. New codes may
+    /// `badRule`, `badToken`, `full`, `notRunning` (the game could not
+    /// start its camera) or `writeFailed`. A refusal changes nothing. New codes may
     /// appear.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -1722,8 +1804,19 @@ pub struct SaveNetworkPayload {
     /// A `vessel` aim, or absent to watch the active vessel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<CommandAim>,
-    /// 1 to 64 vantages.
+    /// Up to 64 named vantages, and at least one unless the network has a
+    /// rule.
     pub vantages: Vec<NetworkVantageSpec>,
+    /// Craft to take in beside `vantages`. `null` removes the rule. Absent
+    /// keeps the rule an edited network already has (so a client that knows
+    /// nothing of rules never drops one), and makes a new network with none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_or_null"
+    )]
+    #[typeshare(typescript(type = "NetworkRule"))]
+    pub rule: Option<Option<NetworkRule>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<NetworkOptionsSpec>,
 }
@@ -2264,12 +2357,13 @@ mod tests {
                 situation: "ORBITING".into(),
                 loaded: false,
                 active: false,
+                relay_antenna: Some(true),
             }],
             vessels_omitted: None,
         });
         assert_eq!(
             serde_json::to_string(&msg).unwrap(),
-            r#"{"type":"site-catalog","content":{"stations":[{"nodeName":"Crater Rim","displayName":"Crater Rim","body":"Kerbin","latitude":9.5,"longitude":-172.25,"altitude":4000.0,"enabled":false,"disabledReason":"extraStationsOff"}],"vessels":[{"persistentId":42,"name":"Comms Relay","vesselType":"Relay","body":"Kerbin","situation":"ORBITING","loaded":false,"active":false}]}}"#
+            r#"{"type":"site-catalog","content":{"stations":[{"nodeName":"Crater Rim","displayName":"Crater Rim","body":"Kerbin","latitude":9.5,"longitude":-172.25,"altitude":4000.0,"enabled":false,"disabledReason":"extraStationsOff"}],"vessels":[{"persistentId":42,"name":"Comms Relay","vesselType":"Relay","body":"Kerbin","situation":"ORBITING","loaded":false,"active":false,"relayAntenna":true}]}}"#
         );
         /* A plugin older than 1.12 lists stations only. */
         let old: SiteCatalogPayload = serde_json::from_str(r#"{"stations":[]}"#).unwrap();
@@ -2278,6 +2372,35 @@ mod tests {
 
     /// Network requests arrive as tagged client messages; the outcome goes
     /// back by token.
+    #[test]
+    fn network_rule_and_members_pass_through() {
+        /* As the plugin writes a ruled network into global.networks.json. */
+        let def: NetworkDefinition = serde_json::from_str(
+            r#"{"networkId":"r1","name":"Relays","vantages":[{"vantage":{"kind":"station","station":"KSC","height":30},"fallback":true}],"rule":{"vesselTypes":["Relay","Probe"],"relayAntenna":true},"ruleMembers":[{"vantage":{"kind":"vessel","persistentId":5},"fallback":false}],"ruleMembersOmitted":3,"revision":1}"#,
+        )
+        .unwrap();
+        let rule = def.rule.as_ref().unwrap();
+        assert_eq!(rule.vessel_types.as_deref().unwrap(), ["Relay", "Probe"]);
+        assert_eq!(rule.relay_antenna, Some(true));
+        let members = def.rule_members.as_ref().unwrap();
+        assert_eq!(members[0].vantage.persistent_id, Some(5));
+        assert_eq!(def.rule_members_omitted, Some(3));
+        let out = serde_json::to_string(&def).unwrap();
+        assert!(out.contains(r#""rule":{"vesselTypes":["Relay","Probe"],"relayAntenna":true}"#));
+        assert!(out.contains(
+            r#""ruleMembers":[{"vantage":{"kind":"vessel","persistentId":5},"fallback":false}]"#
+        ));
+        assert!(out.contains(r#""ruleMembersOmitted":3"#));
+
+        let plain: NetworkDefinition = serde_json::from_str(
+            r#"{"networkId":"n1","name":"Net","vantages":[{"vantage":{"kind":"station","station":"KSC"}}]}"#,
+        )
+        .unwrap();
+        assert!(plain.rule.is_none() && plain.rule_members.is_none());
+        let out = serde_json::to_string(&plain).unwrap();
+        assert!(!out.contains("rule"));
+    }
+
     #[test]
     fn network_messages_round_trip() {
         let msg: ClientMessage = serde_json::from_str(
@@ -2450,6 +2573,7 @@ mod tests {
             renegotiate: Some(true),
             max_slots: Some(32),
             networks: Some(true),
+            network_rules: Some(true),
         });
         let hello = serde_json::to_string(&hello).unwrap();
         assert!(hello.contains(r#""renegotiate":true"#));

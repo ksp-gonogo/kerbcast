@@ -211,6 +211,84 @@ describe("NetworksPanel form", () => {
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Theirs");
   });
 
+  it("keeps a network's rule when it is edited here", async () => {
+    const { client, sidecar } = await mockGame();
+    const rule = { vesselTypes: ["Relay"], relayAntenna: true };
+    await act(async () => {
+      sidecar.fireNetworkDefinitions(sidecar.networks.map((n) => (n.networkId === "n1" ? { ...n, rule, ruleMembers: [] } : n)));
+    });
+    renderPanel(client);
+    fireEvent.click(within(card("Kerbin ground net")).getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Relays" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sidecar.lastCommand("save-network")?.content.name).toBe("Relays"));
+    expect(sidecar.lastCommand("save-network")?.content.rule).toEqual(rule);
+  });
+
+  it("builds a rule from type, relay antenna and name, counting each as it is set, and saves it with no named member", async () => {
+    const { client, sidecar } = await mockGame();
+    renderPanel(client);
+    fireEvent.click(screen.getByRole("button", { name: /new network/i }));
+    const section = within(screen.getByRole("region", { name: "Craft by rule" }));
+    const create = screen.getByRole("button", { name: /create network/i }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+
+    fireEvent.click(section.getByLabelText("Also take in craft by rule"));
+    expect(section.getByText(/Set a craft type, relay antenna or name/)).toBeTruthy();
+    expect(create.disabled).toBe(true);
+
+    fireEvent.click(section.getByRole("button", { name: "Relay" }));
+    expect(section.getAllByText("3 craft")).toHaveLength(2);
+    fireEvent.change(section.getByLabelText("Relay antenna"), { target: { value: "has" } });
+    expect(section.getByText("4 craft")).toBeTruthy();
+    fireEvent.change(section.getByLabelText("How the craft name matches"), { target: { value: "startsWith" } });
+    expect(create.disabled).toBe(true);
+    fireEvent.change(section.getByLabelText("Craft name"), { target: { value: "relay" } });
+    expect(section.getAllByText("2 craft")).toHaveLength(2);
+    expect(section.getByText("Relay K2")).toBeTruthy();
+    expect(section.queryByText("Comms Relay")).toBeNull();
+    expect(section.getByText("Plain text, not case sensitive")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Relay names" } });
+    expect(create.disabled).toBe(false);
+    fireEvent.click(create);
+    await waitFor(() => expect(card("Relay names")).toBeTruthy());
+    const sent = sidecar.lastCommand("save-network")?.content;
+    expect(sent?.vantages).toEqual([]);
+    expect(sent?.rule).toEqual({ vesselTypes: ["Relay"], relayAntenna: true, name: { match: "startsWith", text: "relay" } });
+    const relayNames = within(card("Relay names"));
+    expect(relayNames.getByText(/Also takes in relays with a relay antenna whose name starts with "relay"/)).toBeTruthy();
+    expect(relayNames.getByText("By rule")).toBeTruthy();
+    expect(relayNames.getAllByText("Relay K3").length).toBeGreaterThan(0);
+  });
+
+  it("lists a rule's craft under the named members with their live states, and says when none match yet", async () => {
+    const { client, sidecar } = await mockGame();
+    renderPanel(client);
+    const relays = within(card("Relay sky"));
+    expect(relays.getByText("By rule")).toBeTruthy();
+    expect(relays.getAllByText("Comms Relay").length).toBeGreaterThan(0);
+    await act(async () => {
+      sidecar.fireNetworkDefinitions(sidecar.networks.map((n) => (n.networkId === "n4" ? { ...n, ruleMembers: [], ruleMembersOmitted: 2 } : n)));
+    });
+    expect(within(card("Relay sky")).getByText(/No craft match yet/)).toBeTruthy();
+    expect(within(card("Relay sky")).getByText("2 more match, past the 64 member limit")).toBeTruthy();
+  });
+
+  it("removes a rule turned off in an edit, with null", async () => {
+    const { client, sidecar } = await mockGame();
+    renderPanel(client);
+    fireEvent.click(within(card("Relay sky")).getByRole("button", { name: "Edit" }));
+    const section = within(screen.getByRole("region", { name: "Craft by rule" }));
+    expect((section.getByLabelText("Also take in craft by rule") as HTMLInputElement).checked).toBe(true);
+    expect(section.getByRole("button", { name: "Relay" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(section.getByLabelText("Also take in craft by rule"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sidecar.lastCommand("save-network")?.content.networkId).toBe("n4"));
+    expect(sidecar.lastCommand("save-network")?.content.rule).toBeNull();
+    await waitFor(() => expect(within(card("Relay sky")).queryByText("By rule")).toBeNull());
+  });
+
   it("reloads the definitions that arrived after Save was clicked", async () => {
     const def: NetworkDefinition = {
       networkId: "x",
@@ -431,7 +509,7 @@ describe("Settings entry", () => {
     const sidecar = new MockSidecar();
     installMockNetworks(sidecar);
     await openSettings(sidecar);
-    fireEvent.click(screen.getByRole("button", { name: "Manage (4)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage (5)" }));
     expect(screen.getByRole("dialog", { name: "Camera networks" })).toBeTruthy();
   });
 });

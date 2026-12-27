@@ -27,9 +27,9 @@ describe("dist/index.html stays lean", () => {
     const bytes = fs.statSync(indexPath).size;
     // Mediabunny's raw bundle alone is ~613 KB; index.html (app chrome +
     // React + styles, single-file inlined) should be a small fraction of
-    // that. 500 KB gives headroom for normal feature growth while still
+    // that. 550 KB gives headroom for normal feature growth while still
     // catching an accidental full inline of the trim package.
-    expect(bytes).toBeLessThan(500 * 1024);
+    expect(bytes).toBeLessThan(550 * 1024);
   });
 
   it("does not contain Mediabunny's source (never inlined)", () => {

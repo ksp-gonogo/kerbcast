@@ -602,6 +602,151 @@ finally { Directory.Delete(signalDir, true); }
     Check(settled.Count == 1 && settled[0] == waitingOn7, "only a network still watching what it waited for is settled");
     Check(!waits.Any && waits.Take(_ => waitingOn7).Count == 0, "each wait is settled once");
 
+    /* A rule takes in craft beside the named vantages. */
+    string RuleSave(string rule, string vantages = null, string id = null, int rev = -1) =>
+        Save(id: id, rev: rev, vantages: vantages).Replace(",\"vantages\":", (rule != null ? ",\"rule\":" + rule : "") + ",\"vantages\":");
+    var ruleReq = One(RuleSave("{\"vesselTypes\":[\"relay\",\"Relay\",\"Probe\"],\"relayAntenna\":true}"));
+    Check(ruleReq.RefusalCode == null && ruleReq.Rule != null && ruleReq.Rule.VesselTypes.Count == 3 && ruleReq.Rule.RelayAntenna == true,
+        "a save's rule is read");
+    Check(One(Save()).Rule == null, "a save without a rule has none");
+    Check(One(RuleSave("{\"vesselTypes\":\"Relay\"}")).RefusalCode == "badRule", "vesselTypes must be a list");
+    Check(One(RuleSave("{\"relayAntenna\":\"yes\"}")).RefusalCode == "badRule", "relayAntenna must be a boolean");
+    Check(One(RuleSave("{\"bodies\":[\"Mun\"]}")).RefusalCode == "badRule", "a term this version does not know is refused, not ignored");
+    var ruleSet = new SavedNetworkSet();
+    int ruleIds = 0;
+    Func<string> ruleId = () => "r" + (++ruleIds);
+    Check(ruleSet.Save(One(RuleSave("{}")), ruleId, out _, out _).Code == "badRule", "a rule with no terms is refused");
+    Check(ruleSet.Save(One(RuleSave("{\"vesselTypes\":[]}")), ruleId, out _, out _).Code == "badRule", "an empty vesselTypes is refused");
+    Check(ruleSet.Save(One(RuleSave("{\"vesselTypes\":[\"Starship\"]}")), ruleId, out _, out _).Code == "badRule", "an unknown vessel type is refused");
+    Check(ruleSet.Save(One(RuleSave("{}", vantages: "[]")), ruleId, out _, out _).Code == "badRule", "an empty rule does not stand in for the named vantages");
+    Check(ruleSet.Save(One(RuleSave(null, vantages: "[]")), ruleId, out _, out _).Code == "noVantages", "no rule and no named vantage is refused");
+    Check(ruleSet.Save(One(RuleSave("null", vantages: "[]")), ruleId, out _, out _).Code == "noVantages", "a rule of null is no rule");
+    var ruled = ruleSet.Save(ruleReq, ruleId, out _, out var relayNet);
+    Check(ruled.Ok && relayNet.Rule.VesselTypes.Count == 2 && relayNet.Rule.VesselTypes[0] == "Relay" && relayNet.Rule.VesselTypes[1] == "Probe",
+        "vessel types are stored as KSP spells them, once each");
+    uint revAtRule = relayNet.Revision;
+
+    var craftNow = new List<RuleCraft>
+    {
+        new RuleCraft { PersistentId = 900, VesselType = "Relay", RelayAntenna = true },
+        new RuleCraft { PersistentId = 77, VesselType = "Relay", RelayAntenna = true },
+        new RuleCraft { PersistentId = 300, VesselType = "Probe", RelayAntenna = true },
+        new RuleCraft { PersistentId = 301, VesselType = "Probe", RelayAntenna = false },
+        new RuleCraft { PersistentId = 302, VesselType = "Ship", RelayAntenna = true },
+        new RuleCraft { PersistentId = 0, VesselType = "Relay", RelayAntenna = true },
+    };
+    Check(relayNet.SetRuleMembers(craftNow) && relayNet.RuleMembers.Count == 2 && relayNet.RuleMembers[0] == 300 && relayNet.RuleMembers[1] == 900,
+        "every term must match, a named craft is not taken twice, and members go in persistentId order");
+    Check(!relayNet.SetRuleMembers(craftNow), "the same matches are no change");
+    var members = relayNet.Members();
+    Check(members.Count == 4 && members[0].Vantage.Name == "KSC" && members[1].Vantage.PersistentId == 77 && members[2].Vantage.PersistentId == 300
+        && members[3].Vantage.Kind == CommandVantageKind.Vessel && !members[3].Fallback && members[3].Label == null,
+        "the camera cuts between the named vantages, then the rule's craft");
+    craftNow.Add(new RuleCraft { PersistentId = 5, VesselType = "Relay", RelayAntenna = true });
+    craftNow.RemoveAt(0);
+    Check(relayNet.SetRuleMembers(craftNow) && relayNet.RuleMembers.Count == 2 && relayNet.RuleMembers[0] == 5 && relayNet.RuleMembers[1] == 300,
+        "a craft launched later joins and one that is gone leaves");
+    Check(relayNet.Revision == revAtRule && relayNet.ContentRevision == revAtRule, "members coming and going leave the revision alone");
+
+    var crowd = new List<RuleCraft>();
+    for (uint p = 1000; p < 1100; p++) crowd.Add(new RuleCraft { PersistentId = 2100 - p, VesselType = "Relay", RelayAntenna = true });
+    var capped = NetworkRuleMembers.Match(new NetworkRule { RelayAntenna = true }, relayNet.Vantages, crowd, out int left);
+    Check(capped.Count == NetworkMath.MaxVantages - 2 && left == 100 - capped.Count && capped[0] == 1001 && capped[capped.Count - 1] == 1001 + (uint)capped.Count - 1,
+        "named vantages count first; the lowest persistentIds fill the rest of the 64 and the others are counted as left out");
+    Check(NetworkRuleMembers.Match(new NetworkRule { RelayAntenna = false }, relayNet.Vantages, craftNow, out _).Count == 1,
+        "relayAntenna false takes craft with no relay antenna");
+
+    string ruleJson = ruleSet.Json(_ => false, null, editable: true);
+    Check(ruleJson.Contains("\"rule\":{\"vesselTypes\":[\"Relay\",\"Probe\"],\"relayAntenna\":true}")
+        && ruleJson.Contains("\"ruleMembers\":[{\"vantage\":{\"kind\":\"vessel\",\"persistentId\":5},\"fallback\":false},{\"vantage\":{\"kind\":\"vessel\",\"persistentId\":300},\"fallback\":false}]")
+        && !ruleJson.Contains("ruleMembersOmitted"), "the listing carries the rule and its members, apart from the named vantages: " + ruleJson);
+    relayNet.RuleMembersOmitted = 3;
+    Check(ruleSet.Json(_ => false, null, editable: true).Contains("\"ruleMembersOmitted\":3"), "members left out by the limit are counted");
+    Check(!set.Json(_ => false, null, editable: true).Contains("\"rule"), "a network with no rule lists no rule");
+
+    string ruleCfg = ruleSet.ToCfg();
+    Check(ruleCfg.Contains("\t\tRULE\n\t\t{\n\t\t\tvesselType = Relay\n\t\t\tvesselType = Probe\n\t\t\trelayAntenna = True\n\t\t}\n") && !ruleCfg.Contains("300"),
+        "networks.cfg keeps the rule, not its members");
+    Check(SavedNetworkSet.TryFromCfg(ruleCfg, skippedCfg = new List<string>(), out var ruleLoaded) && skippedCfg.Count == 0
+        && NetworkRule.Same(ruleLoaded.Networks[0].Rule, relayNet.Rule) && ruleLoaded.Networks[0].RuleMembers.Count == 0,
+        "the rule reads back, its members found again in the scene");
+    string newerRule = ruleCfg.Replace("relayAntenna = True", "relayAntenna = True\n\t\t\tbody = Mun");
+    Check(SavedNetworkSet.TryFromCfg(newerRule, skippedCfg = new List<string>(), out var newerLoaded) && newerLoaded.Networks.Count == 0
+        && skippedCfg.Count == 1 && newerLoaded.ToCfg().Contains("body = Mun"), "a rule a newer version wrote is kept as written, never half applied");
+    Check(SavedNetworkSet.TryFromCfg(ruleCfg.Replace("\t\t\tvesselType = Relay\n\t\t\tvesselType = Probe\n", ""), null, out var relayOnly)
+        && relayOnly.Networks[0].Rule.VesselTypes == null && relayOnly.Networks[0].Rule.RelayAntenna == true, "a rule of one term reads back");
+
+    var dropRule = ruleSet.Save(One(RuleSave("null", id: relayNet.NetworkId, rev: (int)relayNet.Revision)), ruleId, out var ruleBefore, out var unruled);
+    Check(dropRule.Ok && unruled.Rule == null && unruled.RuleMembers.Count == 0 && unruled.RuleMembersOmitted == 0 && ruleBefore.Rule != null,
+        "a save with a rule of null removes it, and its members with it");
+    ruleSet.Undo(ruleBefore, unruled);
+    Check(relayNet.Rule != null && relayNet.RuleMembers.Count == 2, "an undone save puts the rule and its members back");
+    Check(!One(Save()).RuleGiven && One(RuleSave("null")).RuleGiven && One(RuleSave("null")).Rule == null, "a save tells a missing rule from a rule of null");
+    var keepRule = ruleSet.Save(One(Save(id: relayNet.NetworkId, rev: (int)relayNet.Revision)), ruleId, out _, out var kept);
+    Check(keepRule.Ok && NetworkRule.Same(kept.Rule, ruleBefore.Rule), "an edit that does not name a rule keeps the stored one");
+    var nullRule = ruleSet.Save(One(RuleSave("null", id: relayNet.NetworkId, rev: (int)relayNet.Revision)), ruleId, out _, out var nulled);
+    Check(nullRule.Ok && nulled.Rule == null && nulled.RuleMembers.Count == 0, "an edit with a rule of null removes it");
+    Check(ruleSet.Save(One(RuleSave("\"Relay\"", id: relayNet.NetworkId)), ruleId, out _, out _).Code == "badRule", "a rule that is not an object is refused");
+
+    /* Name terms: literal text at the start, anywhere, or at the end, case ignored. */
+    NetworkRule NameRule(string match, string text) => new NetworkRule { NameMatch = match, NameText = text };
+    Check(NameRule("startsWith", "Relay").NameFits("relay 3") && !NameRule("startsWith", "Relay").NameFits("Old Relay"), "startsWith takes names that begin with the text");
+    Check(NameRule("contains", "comsat").NameFits("KSO COMSAT 2") && !NameRule("contains", "Comsat").NameFits("Com sat"), "contains takes names that hold the text");
+    Check(NameRule("endsWith", "Sat").NameFits("Kerbsat") && !NameRule("endsWith", "Sat").NameFits("Sat 1"), "endsWith takes names that end with the text");
+    Check(!NameRule("startsWith", "R*").NameFits("Relay") && NameRule("startsWith", "R*").NameFits("R* 1") && NameRule("contains", ".").NameFits("v1.2"),
+        "the text is literal: no wildcard or regex meaning");
+    var named = One(RuleSave("{\"name\":{\"match\":\"startsWith\",\"text\":\"  Relay  \"},\"relayAntenna\":true}"));
+    Check(named.RefusalCode == null && named.Rule.NameMatch == "startsWith" && named.Rule.NameText == "  Relay  ", "a save's name term is read");
+    Check(One(RuleSave("{\"name\":\"Relay*\"}")).RefusalCode == "badRule", "name must be an object");
+    Check(One(RuleSave("{\"name\":{\"text\":\"Relay\"}}")).RefusalCode == "badRule", "name needs a match");
+    Check(One(RuleSave("{\"name\":{\"match\":\"startsWith\",\"text\":\"R\",\"regex\":true}}")).RefusalCode == "badRule", "a name field this version does not know is refused");
+    Check(ruleSet.Save(One(RuleSave("{\"name\":{\"match\":\"matches\",\"text\":\"R\"}}")), ruleId, out _, out _).Code == "badRule", "an unknown match is refused");
+    Check(ruleSet.Save(One(RuleSave("{\"name\":{\"match\":\"contains\",\"text\":\"  \"}}")), ruleId, out _, out _).Code == "badRule", "an empty name text is refused");
+    Check(ruleSet.Save(One(RuleSave("{\"name\":{\"match\":\"contains\"}}")), ruleId, out _, out _).Code == "badRule", "a name with no text is refused");
+    Check(ruleSet.Save(One(RuleSave("{\"name\":{\"match\":\"contains\",\"text\":\"" + new string('x', NetworkRule.MaxNameLength + 1) + "\"}}")), ruleId, out _, out _).Code == "badRule",
+        "a name text past its length is refused");
+    var nameOnly = ruleSet.Save(One(RuleSave("{\"name\":{\"match\":\"startsWith\",\"text\":\" Relay \"}}", vantages: "[]")), ruleId, out _, out var relayNames);
+    Check(nameOnly.Ok && relayNames.Vantages.Count == 0 && relayNames.Rule.NameText == "Relay", "a rule alone makes a network, its name text trimmed");
+    var fleet = new List<RuleCraft>
+    {
+        new RuleCraft { PersistentId = 10, VesselType = "Relay", RelayAntenna = true, Name = "Relay Alpha" },
+        new RuleCraft { PersistentId = 11, VesselType = "Probe", RelayAntenna = false, Name = "relay beta" },
+        new RuleCraft { PersistentId = 12, VesselType = "Relay", RelayAntenna = true, Name = "Comsat 1" },
+        new RuleCraft { PersistentId = 13, VesselType = "Relay", RelayAntenna = true, Name = null },
+    };
+    Check(relayNames.SetRuleMembers(fleet) && relayNames.RuleMembers.Count == 2 && relayNames.RuleMembers[0] == 10 && relayNames.RuleMembers[1] == 11,
+        "a name term alone takes every craft whose name fits it");
+    Check(relayNames.Revision == 1, "members joining a rule alone leave the revision alone");
+    var withRelay = new NetworkRule { NameMatch = "startsWith", NameText = "relay", RelayAntenna = true, VesselTypes = new List<string> { "Relay" } };
+    Check(NetworkRuleMembers.Match(withRelay, new List<SavedVantage>(), fleet, out _).Count == 1, "a name term must match together with the other terms");
+    var spent = new List<RuleCraft> { new RuleCraft { PersistentId = 20, VesselType = "Debris", Name = "Relay Alpha Debris" } };
+    Check(NetworkRuleMembers.Match(NameRule("startsWith", "Relay"), new List<SavedVantage>(), spent, out _).Count == 0
+        && NetworkRuleMembers.Match(new NetworkRule { VesselTypes = new List<string> { "Debris" }, NameMatch = "startsWith", NameText = "Relay" }, new List<SavedVantage>(), spent, out _).Count == 1,
+        "debris joins only when the rule's types name it");
+    fleet[2] = new RuleCraft { PersistentId = 12, VesselType = "Relay", RelayAntenna = true, Name = "Relay Gamma" };
+    Check(relayNames.SetRuleMembers(fleet) && relayNames.RuleMembers.Count == 3 && relayNames.RuleMembers[1] == 11 && relayNames.RuleMembers[2] == 12,
+        "a craft renamed to fit joins");
+    var empty = new SavedNetwork { Rule = NameRule("startsWith", "Nothing") };
+    Check(!empty.SetRuleMembers(fleet) && empty.Members().Count == 0, "a rule alone that matches nothing yet has no members and no change");
+    Check(relayNames.Members().TrueForAll(m => m.Vantage.Kind == CommandVantageKind.Vessel && m.Vantage.PersistentId != 0 && !m.Fallback),
+        "a rule member is a craft vantage by persistentId, reported as a named craft vantage is");
+
+    string nameJson = ruleSet.Json(_ => false, null, editable: true);
+    Check(nameJson.Contains("\"rule\":{\"name\":{\"match\":\"startsWith\",\"text\":\"Relay\"}}") && nameJson.Contains("\"vantages\":[],\"rule\""),
+        "the listing carries a name term and a network with no named vantage: " + nameJson);
+    string nameCfg = ruleSet.ToCfg();
+    Check(nameCfg.Contains("\t\t\tnameStartsWith = Relay\n"), "networks.cfg keeps the name term");
+    Check(SavedNetworkSet.TryFromCfg(nameCfg, skippedCfg = new List<string>(), out var namesLoaded) && skippedCfg.Count == 0
+        && NetworkRule.Same(namesLoaded.Find(relayNames.NetworkId)?.Rule, relayNames.Rule) && namesLoaded.Find(relayNames.NetworkId).Vantages.Count == 0,
+        "a rule alone with a name term reads back: " + string.Join("; ", skippedCfg));
+    foreach (var m in new[] { "contains", "endsWith" })
+        Check(SavedNetworkSet.TryFromCfg(nameCfg.Replace("nameStartsWith", "name" + char.ToUpperInvariant(m[0]) + m.Substring(1)), null, out var other)
+            && other.Find(relayNames.NetworkId)?.Rule?.NameMatch == m, $"a {m} name term reads back");
+    Check(SavedNetworkSet.TryFromCfg(nameCfg.Replace("nameStartsWith = Relay", "nameStartsWith = Relay\n\t\t\tnameEndsWith = X"), skippedCfg = new List<string>(), out _)
+        && skippedCfg.Count == 1, "a rule with two name terms is kept unread");
+    Check(SavedNetworkSet.TryFromCfg(nameCfg.Replace("\t\tRULE\n\t\t{\n\t\t\tnameStartsWith = Relay\n\t\t}\n", ""), skippedCfg = new List<string>(), out var noRuleLoaded)
+        && noRuleLoaded.Find(relayNames.NetworkId) == null && skippedCfg.Count == 1, "a network with neither vantages nor a rule is skipped");
+
     Directory.Delete(netDir, true);
 }
 

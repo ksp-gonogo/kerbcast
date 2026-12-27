@@ -22,6 +22,8 @@ namespace Kerbcast
         private const string Tag = "[Kerbcast][NETWORK]";
         private const string HostIdPrefix = "host-";
         private const float JsonCheckSeconds = 1f;
+        /* Rules are read again on the game's craft events; this sweep only catches an event some mod kept from firing. */
+        private const float RuleSweepSeconds = 30f;
         private const int TokensKept = 256;
 
         private static readonly SavedNetworkTokens Tokens = new SavedNetworkTokens(TokensKept);
@@ -37,6 +39,14 @@ namespace Kerbcast
         private float _jsonCooldown;
         private readonly List<CommandCameraProvider.HostNetwork> _hosts = new List<CommandCameraProvider.HostNetwork>();
         private readonly SavedWatchWaits _watchWaits = new SavedWatchWaits();
+        private readonly NetworkRuleCraft _ruleCraft = new NetworkRuleCraft();
+        private readonly List<RuleCraft> _craft = new List<RuleCraft>();
+        private bool _ruleReadFailed;
+        /* A craft came, went or changed: rules are read again on the next Tick, once however many events arrived. */
+        private bool _ruleDirty = true;
+        private float _ruleSweepIn = RuleSweepSeconds;
+        private bool _sceneCraftSeen;
+        private bool _camerasStarted;
 
         public NetworkStore(string ringDir)
         {
@@ -47,7 +57,52 @@ namespace Kerbcast
             _publisher = new SavedNetworkPublisher(Write);
             GameEvents.onVesselPersistentIdChanged.Add(OnMerged);
             GameEvents.onGameStateSaved.Add(OnGameSaved);
+            SubscribeCraftEvents(true);
         }
+
+        /*
+         * The events that can change which craft a rule matches: a craft
+         * made, docked, undocked or split, destroyed, recovered or removed
+         * from the Tracking Station, renamed or retyped (KSP's rename dialog
+         * sets both and fires one event), or rebuilt with other parts.
+         */
+        private void SubscribeCraftEvents(bool on)
+        {
+            if (on)
+            {
+                GameEvents.onVesselCreate.Add(OnCraftChanged);
+                GameEvents.onVesselDestroy.Add(OnCraftChanged);
+                GameEvents.onVesselWasModified.Add(OnCraftChanged);
+                GameEvents.onVesselPartCountChanged.Add(OnCraftChanged);
+                GameEvents.onVesselRename.Add(OnCraftRenamed);
+                GameEvents.onVesselRecovered.Add(OnCraftRecovered);
+                GameEvents.onVesselTerminated.Add(OnCraftTerminated);
+                GameEvents.onVesselsUndocking.Add(OnCraftUndocking);
+                GameEvents.onPartCouple.Add(OnPartCouple);
+                GameEvents.onFlightReady.Add(OnFlightReady);
+            }
+            else
+            {
+                GameEvents.onVesselCreate.Remove(OnCraftChanged);
+                GameEvents.onVesselDestroy.Remove(OnCraftChanged);
+                GameEvents.onVesselWasModified.Remove(OnCraftChanged);
+                GameEvents.onVesselPartCountChanged.Remove(OnCraftChanged);
+                GameEvents.onVesselRename.Remove(OnCraftRenamed);
+                GameEvents.onVesselRecovered.Remove(OnCraftRecovered);
+                GameEvents.onVesselTerminated.Remove(OnCraftTerminated);
+                GameEvents.onVesselsUndocking.Remove(OnCraftUndocking);
+                GameEvents.onPartCouple.Remove(OnPartCouple);
+                GameEvents.onFlightReady.Remove(OnFlightReady);
+            }
+        }
+
+        private void OnCraftChanged(Vessel _) => _ruleDirty = true;
+        private void OnCraftRenamed(GameEvents.HostedFromToAction<Vessel, string> _) => _ruleDirty = true;
+        private void OnCraftRecovered(ProtoVessel _, bool __) => _ruleDirty = true;
+        private void OnCraftTerminated(ProtoVessel _) => _ruleDirty = true;
+        private void OnCraftUndocking(Vessel _, Vessel __) => _ruleDirty = true;
+        private void OnPartCouple(GameEvents.FromToAction<Part, Part> _) => _ruleDirty = true;
+        private void OnFlightReady() => _ruleDirty = true;
 
         /* Leaving the scene: no request may change anything now. One that arrives is carried into the next scene. */
         public bool Stopped => _publisher.Stopped;
@@ -72,7 +127,44 @@ namespace Kerbcast
         /* Every saved network's camera for this scene, before the first camera list is built. One that fails is logged and skipped. */
         public void StartCameras()
         {
+            RefreshRuleMembers();
             foreach (var n in _set.Networks) Start(n);
+            _camerasStarted = true;
+        }
+
+        /* Each rule's matches among the game's craft now, read only when some network has a rule. `only` limits it to one network. */
+        private void RefreshRuleMembers(SavedNetwork only = null)
+        {
+            if (only == null)
+            {
+                _ruleDirty = false;
+                _ruleSweepIn = RuleSweepSeconds;
+            }
+            bool gathered = false;
+            foreach (var n in _set.Networks)
+            {
+                if ((only != null && n != only) || (n.Rule == null && n.RuleMembers.Count == 0)) continue;
+                if (n.Rule != null && !gathered)
+                {
+                    try { _ruleCraft.Gather(_craft); }
+                    catch (Exception ex)
+                    {
+                        /* Members stay as they were rather than all leaving at once. */
+                        if (!_ruleReadFailed) Debug.LogWarning($"{Tag} could not read the game's craft for network rules: {ex}");
+                        _ruleReadFailed = true;
+                        return;
+                    }
+                    _ruleReadFailed = false;
+                    gathered = true;
+                }
+                if (!n.SetRuleMembers(_craft)) continue;
+                Debug.Log($"{Tag} '{n.Name}' ({n.NetworkId}) rule matches {n.RuleMembers.Count} craft"
+                    + (n.RuleMembersOmitted > 0 ? $", {n.RuleMembersOmitted} more past the {NetworkMath.MaxVantages} vantage limit" : ""));
+                if (only != null || !_camerasStarted) continue;
+                /* A save starts or edits its camera next; any other running camera takes its new members in place, and one that is not running starts now that it may have somewhere to stand. */
+                _jsonCooldown = 0f;
+                if (!KerbcastControl.UpdateSavedNetwork(n, false) && KerbcastCore.Instance?.CommandProvider?.IsNetwork(n.FlightId) == false) Start(n);
+            }
         }
 
         /* `carried` restores a lock holder's aim instead of the saved watch, and the new camera opens on the field the old one showed. */
@@ -137,7 +229,7 @@ namespace Kerbcast
             var refused = Refusal(r);
             if (refused.Code != null) return refused;
             /* What only the game can check (a surface vantage's body), before anything is stored. */
-            if (r.RefusalCode == null && SavedNetworkSet.Check(r) == null)
+            if (r.RefusalCode == null && r.Vantages.Count > 0 && SavedNetworkSet.Check(r) == null)
             {
                 var specs = new List<NetworkVantageSpec>(r.Vantages.Count);
                 foreach (var v in r.Vantages) specs.Add(new NetworkVantageSpec { Vantage = v.Vantage, Label = v.Label, Fallback = v.Fallback });
@@ -147,6 +239,7 @@ namespace Kerbcast
             }
             var outcome = _set.Save(r, NewId, out var before, out var saved);
             if (!outcome.Ok || saved == null) return outcome;
+            RefreshRuleMembers(saved);
             /* Read before the edit touches the camera, so a revert can restore it too. */
             LiveAim live = before != null && core.CommandAuthority.Registered ? KerbcastControl.LiveAimOf(saved.FlightId) : null;
             if (!Run(core, before, saved, live))
@@ -217,6 +310,7 @@ namespace Kerbcast
         /* The live camera already rides the survivor; this keeps the definitions from naming a craft that no longer exists. */
         private void OnMerged(uint oldPid, uint newPid)
         {
+            _ruleDirty = true;
             if (Stopped || IsClash(oldPid, newPid) || !_set.FollowMerge(oldPid, newPid)) return;
             Debug.Log($"{Tag} craft {oldPid} merged into {newPid}; saved networks follow, and the file once the game saves");
             _jsonCooldown = 0f;
@@ -269,12 +363,20 @@ namespace Kerbcast
             Publish(core, force: true);
         }
 
-        /* Once a second, and at once after a change: the file is rewritten only when it differs. */
+        /* Every frame: rules are read again after a craft event or every RuleSweepSeconds, and the file is checked once a second, or at once after a change, and rewritten only when it differs. */
         public void Tick(KerbcastCore core)
         {
             if (Stopped) return;
-            if (_watchWaits.Any && KerbcastControl.SceneCraftLoaded)
+            bool craftLoaded = KerbcastControl.SceneCraftLoaded;
+            if (_watchWaits.Any && craftLoaded)
                 foreach (var n in _watchWaits.Take(_set.Find)) KerbcastControl.SettleSavedWatch(n);
+            if (craftLoaded && !_sceneCraftSeen)
+            {
+                _sceneCraftSeen = true;
+                _ruleDirty = true;
+            }
+            _ruleSweepIn -= Time.unscaledDeltaTime;
+            if (craftLoaded && (_ruleDirty || _ruleSweepIn <= 0f)) RefreshRuleMembers();
             _jsonCooldown -= Time.unscaledDeltaTime;
             if (_jsonCooldown > 0f) return;
             Publish(core, force: false);
@@ -286,6 +388,7 @@ namespace Kerbcast
             if (Stopped) return;
             GameEvents.onVesselPersistentIdChanged.Remove(OnMerged);
             GameEvents.onGameStateSaved.Remove(OnGameSaved);
+            SubscribeCraftEvents(false);
             _publisher.Stop(_set.Json(_ => false, null, editable: false));
         }
 

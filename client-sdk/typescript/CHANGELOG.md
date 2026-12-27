@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Camera networks can include craft by rule: `saveNetwork` takes a `rule`
+  (`vesselTypes`, `relayAntenna`, and `name` with a `NetworkNameMatch` of
+  `startsWith`, `contains` or `endsWith`), and each network in `networks()`
+  lists the craft it matches now as `ruleMembers`, apart from its named
+  `vantages`
+- A network with a rule may have no named vantage
+- On an edit, a missing `rule` keeps the stored one and `rule: null`
+  removes it
+- `supportsNetworkRules`: whether the connected game takes a rule
+- `badRule`, the refusal code for a rule the game cannot use
+- `countRuleMatches`, `craftMatchesRule` and `nameFitsRule`, to preview a
+  rule against the site catalog; each `CatalogVessel` now carries
+  `relayAntenna`
+
 ## 1.9.1 - 2026-08-06
 
 <!-- TODO: fill in. -->

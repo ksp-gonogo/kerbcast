@@ -34,6 +34,8 @@ namespace Kerbcast
         public string Situation;
         public bool Loaded;
         public bool Active;
+        /* Has an antenna that can relay, as a network rule reads it. */
+        public bool RelayAntenna;
 
         /* Debris and space objects are cut first when the list is too long. */
         public bool CutFirst => VesselType == "Debris" || VesselType == "SpaceObject";
@@ -98,6 +100,7 @@ namespace Kerbcast
                         .Append("\",\"situation\":\"").Append(Esc(v.Situation ?? ""))
                         .Append("\",\"loaded\":").Append(v.Loaded ? "true" : "false")
                         .Append(",\"active\":").Append(v.Active ? "true" : "false")
+                        .Append(",\"relayAntenna\":").Append(v.RelayAntenna ? "true" : "false")
                         .Append('}');
                 }
                 sb.Append(']');

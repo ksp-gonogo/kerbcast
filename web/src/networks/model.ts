@@ -4,13 +4,15 @@
  * camera that runs it.
  */
 
-import { CameraLifecycle, CommandAimKind, CommandVantageKind } from "@ksp-gonogo/kerbcast";
+import { CameraLifecycle, CommandAimKind, CommandVantageKind, NetworkNameMatch } from "@ksp-gonogo/kerbcast";
 import type {
   CameraState,
   CatalogVessel,
   CommandNetworkVantage,
   CommandVantage,
   NetworkDefinition,
+  NetworkRule,
+  NetworkVantageSpec,
   SiteCatalogPayload,
 } from "@ksp-gonogo/kerbcast";
 
@@ -34,6 +36,30 @@ export const HIDDEN_VESSEL_TYPES: ReadonlySet<string> = new Set([
   "DeployedSciencePart",
 ]);
 
+/** Every vessel type a rule can ask for, as KSP names them, in the order the rule's chips show them. */
+export const RULE_VESSEL_TYPES = [
+  "Relay",
+  "Probe",
+  "Station",
+  "Ship",
+  "Lander",
+  "Base",
+  "Rover",
+  "Plane",
+  "EVA",
+  "Flag",
+  "Debris",
+  "SpaceObject",
+  "DroppedPart",
+  "DeployedScienceController",
+  "DeployedSciencePart",
+  "DeployedGroundPart",
+  "Unknown",
+];
+
+/** The longest name text a rule takes. */
+export const MAX_RULE_NAME_LENGTH = 64;
+
 /** The order type chips appear in; any type not named here follows, alphabetically. */
 const TYPE_ORDER = ["Relay", "Probe", "Station", "Ship", "Lander", "Base", "Rover", "Plane"];
 
@@ -44,6 +70,7 @@ const TYPE_LABELS: Record<string, { one: string; many: string }> = {
   DeployedScienceController: { one: "Science", many: "science stations" },
   DeployedSciencePart: { one: "Science part", many: "science parts" },
   Debris: { one: "Debris", many: "debris" },
+  DeployedGroundPart: { one: "Ground part", many: "ground parts" },
 };
 
 /** A craft type as a chip or a row shows it. */
@@ -122,7 +149,7 @@ export function requestErrorText(code: string): string {
     case "notFound":
       return "This network no longer exists";
     case "noVantages":
-      return "Pick at least one ground station or craft";
+      return "Pick at least one ground station or craft, or add a rule";
     case "tooManyVantages":
       return `A network takes at most ${MAX_VANTAGES} members`;
     case "badVantage":
@@ -133,6 +160,8 @@ export function requestErrorText(code: string): string {
       return `The name must be at most ${MAX_NAME_LENGTH} characters`;
     case "badNumber":
       return "The game refused one of the settings";
+    case "badRule":
+      return "The game refused the rule. Check its name text";
     case "writeFailed":
       return "The game could not write its networks file, so nothing changed";
     case "notRunning":
@@ -228,13 +257,44 @@ export function memberStates(
   camera: CameraState | undefined,
 ): (CommandNetworkVantage | undefined)[] {
   const live = camera?.commandCentre?.network?.vantages ?? [];
-  return def.vantages.map((spec, i) => {
+  return networkMembers(def).map((spec, i) => {
     const key = vantageSiteKey(spec.vantage);
     const atPosition = live[i];
     if (atPosition && (key === null || atPosition.siteKey === key)) return atPosition;
     if (key !== null) return live.find((v) => v.siteKey === key);
     return undefined;
   });
+}
+
+/** What the camera cuts between, in its order: the named members, then the craft the rule takes in now. */
+export function networkMembers(def: NetworkDefinition): NetworkVantageSpec[] {
+  return def.ruleMembers?.length ? [...def.vantages, ...def.ruleMembers] : def.vantages;
+}
+
+const NAME_MATCH_WORDS: Record<NetworkNameMatch, string> = {
+  [NetworkNameMatch.StartsWith]: "starts with",
+  [NetworkNameMatch.Contains]: "contains",
+  [NetworkNameMatch.EndsWith]: "ends with",
+};
+
+export function nameMatchWords(match: NetworkNameMatch): string {
+  return NAME_MATCH_WORDS[match] ?? match;
+}
+
+/** A rule in words: "relays and probes with a relay antenna whose name starts with "Relay"". */
+export function ruleDescription(rule: NetworkRule): string {
+  const types = rule.vesselTypes?.map(typePlural) ?? [];
+  const what =
+    types.length === 0
+      ? "craft"
+      : types.length === 1
+        ? types[0]!
+        : `${types.slice(0, -1).join(", ")} and ${types[types.length - 1]}`;
+  const parts = [what];
+  if (rule.relayAntenna === true) parts.push("with a relay antenna");
+  if (rule.relayAntenna === false) parts.push("with no relay antenna");
+  if (rule.name) parts.push(`whose name ${nameMatchWords(rule.name.match)} "${rule.name.text}"`);
+  return parts.join(" ");
 }
 
 export type NetworkStatus = "live" | "noView" | "notRunning";
