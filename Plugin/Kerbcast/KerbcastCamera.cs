@@ -2224,6 +2224,7 @@ namespace Kerbcast
 
             var shown = NextShown();
             if (IsKept && KeptShowsNothing(shown)) return;
+            if (shown.Step != ShownStep.Hold && shown.Step != ShownStep.Draw) WaitsForGround = false;
             switch (shown.Step)
             {
                 case ShownStep.Hold:
@@ -2236,6 +2237,7 @@ namespace Kerbcast
                     bool published = false;
                     bool held = false;
                     KerbcastCore.Instance?.PictureCost.Begin(FlightId);
+                    NoteRun(shown);
                     try
                     {
                         long placing = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2250,6 +2252,7 @@ namespace Kerbcast
                     }
                     finally { EndPast(); }
                     undrawn = PastFailures.Undrawn(undrawn, published);
+                    NoteGroundWait(undrawn, held);
                     if (undrawn != UndrawnReason.None && !held) PublishUndrawn(shown, undrawn);
                     return;
             }

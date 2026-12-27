@@ -62,6 +62,20 @@ namespace Kerbcast
         private bool _holding;
         /* Why the ground was last not ready, for the log. */
         private string _groundWhy;
+        /* The ground was there to be drawn but not yet built enough, as the last placed instant found it. */
+        private bool _groundBuilding;
+
+        /*
+         * The last frame sent was black for want of ground still being built,
+         * with no earlier picture to hold: PastGrounds builds faster while so.
+         */
+        internal bool WaitsForGround { get; private set; }
+
+        /* The run whose first picture is still to be sent, for the log: its restart counter, when it was first asked for, and its black frames so far. */
+        private uint _runRestarts;
+        private bool _runKnown, _runDrawn;
+        private float _runSince;
+        private int _runBlack;
 
         /* Draws ground with a recorded instant's craft; null for none. Its owner disposes it. */
         internal IPastGround PastGround { get; set; }
@@ -199,6 +213,7 @@ namespace Kerbcast
          */
         private UndrawnReason BeginPast(double ut)
         {
+            _groundBuilding = false;
             if (_nearCam == null || _partPid == 0) return UndrawnReason.Unknown;
             var aim = AimAtInstant(ut);
             var reason = Picture.PlacePast(OnPart(aim), ut, Planetarium.GetUniversalTime());
@@ -252,6 +267,29 @@ namespace Kerbcast
             _heldRestarts = shown.Restarts;
             if (_holding) Debug.Log($"[Kerbcast][PICTURE] cam={FlightId} event=ground-ready shownUt={shown.Ut.ToString("F2", CultureInfo.InvariantCulture)}");
             _holding = false;
+            if (_runKnown && !_runDrawn && shown.Restarts == _runRestarts)
+                Debug.Log($"[Kerbcast][PICTURE] cam={FlightId} event=first-picture restarts={shown.Restarts} "
+                    + $"afterMs={((Time.realtimeSinceStartup - _runSince) * 1000).ToString("F0", CultureInfo.InvariantCulture)} blackFrames={_runBlack} "
+                    + $"shownUt={shown.Ut.ToString("F2", CultureInfo.InvariantCulture)}");
+            _runDrawn = true;
+        }
+
+        /* Notes a recorded instant asked for, starting a new run's count when its restart counter moves on. */
+        private void NoteRun(in ShownFrame shown)
+        {
+            if (_runKnown && shown.Restarts == _runRestarts) return;
+            _runKnown = true;
+            _runRestarts = shown.Restarts;
+            _runSince = Time.realtimeSinceStartup;
+            _runDrawn = false;
+            _runBlack = 0;
+        }
+
+        /* After a recorded instant was tried: whether it went out black for want of ground still being built, with nothing held. */
+        private void NoteGroundWait(UndrawnReason undrawn, bool held)
+        {
+            WaitsForGround = undrawn == UndrawnReason.NearTerrain && !held && _groundBuilding;
+            if (undrawn != UndrawnReason.None && !held) _runBlack++;
         }
 
         /*
@@ -285,7 +323,11 @@ namespace Kerbcast
             }
             _groundLens = PicturePass.InBody(body, Picture.LensPoint - new DVec3(body.position.x, body.position.y, body.position.z));
             _groundWhy = PastGround.Ready(body, _groundLens);
-            if (_groundWhy != null) return false;
+            if (_groundWhy != null)
+            {
+                _groundBuilding = true;
+                return false;
+            }
             if (KerbcastCore.Instance?.PastSites?.Settled(body) == false)
             {
                 _groundWhy = "sites";

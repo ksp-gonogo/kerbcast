@@ -674,6 +674,7 @@ foreach (bool sliced in new[] { false, true })
 }
 
 GroundPlacement.Run(Check, faces, Hills);
+GroundJump.Run(Check, faces, Hills);
 
 Console.WriteLine(failures == 0 ? "\nAll passed." : $"\n{failures} FAILED.");
 return failures == 0 ? 0 : 1;

@@ -82,6 +82,15 @@ namespace Kerbcast
         public const double FrameMs = 2;
 
         /*
+         * The slice while a watched camera has no picture to send until its
+         * ground is built. Only for those few frames, and spent only while
+         * there is still ground to build.
+         */
+        public const double WaitingFrameMs = 6;
+
+        public static double For(bool waiting) => waiting ? WaitingFrameMs : FrameMs;
+
+        /*
          * Lets each of `count` take what it needs of `budgetMs`, a different
          * one first each frame. `work` gets an index and what is left, and
          * `clockMs` says how much of it was used.

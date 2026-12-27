@@ -32,6 +32,10 @@ namespace Kerbcast
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly Func<double> _clockMs;
         private readonly Action<int, double> _work;
+        /* Since when, in real seconds, and for how many frames, a camera has waited for its ground; NaN while none does. */
+        private float _waitingSince = float.NaN;
+        private int _waitingFrames;
+        private double _waitingMs, _waitingWorstMs;
 
         public PastGrounds()
         {
@@ -42,6 +46,7 @@ namespace Kerbcast
         /* Once a frame, outside any render and before the cameras' own. */
         public void Tend(List<ICamera> cameras, ShownTimes times, double now, uint epoch, int frame, float realNow)
         {
+            bool waiting = false;
             for (int i = 0; i < cameras.Count; i++)
             {
                 if (!(cameras[i] is KerbcastCamera cam)) continue;
@@ -49,13 +54,40 @@ namespace Kerbcast
                 cam.PastGround = cam.Subscribed && times.TryShown(cam.FlightId, now, out double shown)
                     ? GroundFor(cam, shown, now, epoch, frame, realNow, out refused) : null;
                 cam.GroundRefused = refused;
+                waiting |= cam.PastGround != null && cam.WaitsForGround;
             }
+            NoteWaiting(waiting, realNow);
             _shares.Expire(realNow);
             foreach (var kv in _followers)
                 if (realNow - kv.Value.WatchedAt >= PastGroundShares<CelestialBody, PastGround>.DropAfterS) _gone.Add(kv.Key);
             for (int i = 0; i < _gone.Count; i++) _followers.Remove(_gone[i]);
             _gone.Clear();
-            PastGroundBudget.Share(_shares.Count, frame, PastGroundBudget.FrameMs, _clockMs, _work);
+            double from = _clockMs();
+            PastGroundBudget.Share(_shares.Count, frame, PastGroundBudget.For(waiting), _clockMs, _work);
+            if (!waiting) return;
+            double spent = _clockMs() - from;
+            _waitingMs += spent;
+            _waitingWorstMs = Math.Max(_waitingWorstMs, spent);
+        }
+
+        /* Logs each stretch of frames built on the larger slice: how long it lasted and what it cost. */
+        private void NoteWaiting(bool waiting, float realNow)
+        {
+            if (waiting)
+            {
+                if (float.IsNaN(_waitingSince))
+                {
+                    _waitingSince = realNow;
+                    _waitingFrames = 0;
+                    _waitingMs = _waitingWorstMs = 0;
+                }
+                _waitingFrames++;
+                return;
+            }
+            if (float.IsNaN(_waitingSince)) return;
+            UnityEngine.Debug.Log($"[Kerbcast][GROUND] event=ground-waited forMs={(realNow - _waitingSince) * 1000:F0} frames={_waitingFrames} "
+                + $"builtMs={_waitingMs:F0} frameMs={(_waitingFrames > 0 ? _waitingMs / _waitingFrames : 0):F2} frameMsWorst={_waitingWorstMs:F1} sliceMs={PastGroundBudget.WaitingFrameMs:F0}");
+            _waitingSince = float.NaN;
         }
 
         /* The bodies that grounds are kept on, for what else is drawn with them. */

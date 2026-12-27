@@ -939,8 +939,7 @@ namespace Kerbcast
                 if (!Styled(tile)) unstyled++;
                 if (_leaves.Contains(node.Key)) full++;
                 if (_ring.Contains(node.Key)) ring++;
-                usable &= node.Gap > 0 || PastGroundGrid.LevelOf(node.Key) == _grid.MaxLevel
-                    || Math.Sqrt(2) * node.Half * _grid.Radius <= PastGroundMath.Close * _planAbove;
+                usable &= node.Gap > 0 || Fits(node, PastGroundGrid.LevelOf(node.Key), _planAbove);
             }
             Usable = usable;
             Unstyled = unstyled;
@@ -960,6 +959,8 @@ namespace Kerbcast
         private readonly HashSet<long> _leaves = new HashSet<long>();
         private readonly HashSet<long> _ring = new HashSet<long>();
         private readonly HashSet<long> _first = new HashSet<long>();
+        private readonly HashSet<long> _soonest = new HashSet<long>();
+       
         private readonly HashSet<long> _cutFirst = new HashSet<long>();
         /* `_planHeight` is the lens's height over the ground under it as stock takes it, with no sea. */
         private double _planReach, _planAbove, _planHeight;
@@ -1001,19 +1002,27 @@ namespace Kerbcast
                 finest = Math.Max(finest, PastGroundGrid.LevelOf(_nodes[i].Key));
                 if (lens) _leaves.Add(_nodes[i].Key);
             }
-            Order(wanted, finest, lens);
+            Order(wanted, finest, lens, above);
             return true;
         }
 
         /*
-         * Lists the tiles in `_nodes` to build: first all the nearest ring
-         * needs to be drawn, then the rest, each coarse before fine. The ring
-         * is the finest tiles no farther from the lens than half their width.
+         * Lists the tiles in `_nodes` to build: first the fewest that make
+         * the ground under the lens Usable, then all the nearest ring needs
+         * to be drawn, then the rest, each coarse before fine. The ring is
+         * the finest tiles no farther from the lens than half their width.
          * For one to show, its parent must be cut, so must the parent's own
          * parent and those of the tiles beside it, and so on up.
          */
-        private void Order(List<long> wanted, int finest, bool lens)
+        private void Order(List<long> wanted, int finest, bool lens, double above)
         {
+            _soonest.Clear();
+            _cutFirst.Clear();
+            int usable = lens ? UsableLevel(above) : 0;
+            if (usable > 0)
+                for (int i = 0; i < _nodes.Count; i++)
+                    if (_nodes[i].Gap <= 0 && PastGroundGrid.LevelOf(_nodes[i].Key) < usable) _cutFirst.Add(_nodes[i].Key);
+            Needed(_soonest);
             _cutFirst.Clear();
             _first.Clear();
             for (int i = 0; i < _nodes.Count; i++)
@@ -1024,25 +1033,58 @@ namespace Kerbcast
                 if (lens) _ring.Add(node.Key);
                 if (finest > 0) _cutFirst.Add(PastGroundGrid.Parent(node.Key));
             }
+            Needed(_first);
+            wanted.Clear();
+            for (int pass = 0; pass < 3; pass++)
+                for (int i = 0; i < _nodes.Count; i++)
+                {
+                    long key = _nodes[i].Key;
+                    int of = PastGroundGrid.LevelOf(key) == 0 || _soonest.Contains(key) ? 0 : _first.Contains(key) ? 1 : 2;
+                    if (_nodes[i].Seen && of == pass) wanted.Add(key);
+                }
+        }
+
+        /* Adds to `into` the tiles in `_cutFirst` and their parts, and all that cutting them needs, emptying nothing. */
+        private void Needed(HashSet<long> into)
+        {
             for (int i = _nodes.Count - 1; i >= 0; i--)
             {
                 long key = _nodes[i].Key;
                 if (!_cutFirst.Contains(key)) continue;
-                _first.Add(key);
-                for (int c = 0; c < 4; c++) _first.Add(PastGroundGrid.Child(key, c));
+                into.Add(key);
+                for (int c = 0; c < 4; c++) into.Add(PastGroundGrid.Child(key, c));
                 if (PastGroundGrid.LevelOf(key) == 0) continue;
                 _cutFirst.Add(PastGroundGrid.Parent(key));
                 for (int e = 0; e < 4; e++) _cutFirst.Add(PastGroundGrid.Parent(_grid.Neighbour(key, e)));
             }
-            wanted.Clear();
-            for (int pass = 0; pass < 2; pass++)
-                for (int i = 0; i < _nodes.Count; i++)
-                {
-                    long key = _nodes[i].Key;
-                    bool first = PastGroundGrid.LevelOf(key) == 0 || _first.Contains(key);
-                    if (_nodes[i].Seen && first == (pass == 0)) wanted.Add(key);
-                }
         }
+
+        /*
+         * The coarsest level at which every planned tile that may be under
+         * a lens `above` metres over its ground passes Refresh's test for
+         * Usable, or 0 when no level does.
+         */
+        private int UsableLevel(double above)
+        {
+            int levels = _grid.MaxLevel + 1;
+            ulong over = 0, unfit = 0;
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                var node = _nodes[i];
+                if (node.Gap > 0) continue;
+                int level = PastGroundGrid.LevelOf(node.Key);
+                if (level >= levels || level >= 64) continue;
+                over |= 1UL << level;
+                if (!Fits(node, level, above)) unfit |= 1UL << level;
+            }
+            for (int level = 0; level < levels && level < 64; level++)
+                if ((over & (1UL << level)) != 0 && (unfit & (1UL << level)) == 0) return level;
+            return 0;
+        }
+
+        /* Refresh's test: a tile under the lens can stand for the ground there. */
+        private bool Fits(Node node, int level, double above) =>
+            level == _grid.MaxLevel || Math.Sqrt(2) * node.Half * _grid.Radius <= PastGroundMath.Close * above;
 
         /*
          * Fills `_nodes`, level by level, with the tiles a lens in a unit
