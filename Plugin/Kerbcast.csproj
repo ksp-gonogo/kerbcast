@@ -170,6 +170,8 @@
     <Compile Remove="PictureBoundary.Tests/**/*.cs" />
     <Compile Remove="PictureCull.Tests/**/*.cs" />
     <Compile Remove="GameEventsHandlers.Tests/**/*.cs" />
+    <Compile Remove="CodeWarmup.Tests/**/*.cs" />
+    <Compile Remove="FirstPictureCost.Tests/**/*.cs" />
     <Compile Remove="Kinematics.Tests/**/*.cs" />
     <Compile Remove="ShownTime.Tests/**/*.cs" />
     <Compile Remove="NativeReadback.Tests/**/*.cs" />

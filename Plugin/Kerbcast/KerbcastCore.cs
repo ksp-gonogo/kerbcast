@@ -998,6 +998,7 @@ namespace Kerbcast
         private void LateUpdate()
         {
             FrameClockMs = s_frameClock.Elapsed.TotalMilliseconds;
+            EndPictureCostFrame();
             /* The library loaded but its render-thread GL setup failed, so every
                readback errors and feeds would stay empty. Shut down exactly as
                if startup had been refused: OnDestroy disposes the cameras and
@@ -1035,6 +1036,7 @@ namespace Kerbcast
             DropLostVantages();
             TendKept();
             TendGround();
+            TendWarmup();
             RetryPendingCommandCamera();
             PollCommandRigs();
 

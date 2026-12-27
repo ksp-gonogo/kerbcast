@@ -2235,9 +2235,12 @@ namespace Kerbcast
                     var undrawn = UndrawnReason.Unknown;
                     bool published = false;
                     bool held = false;
+                    KerbcastCore.Instance?.PictureCost.Begin(FlightId);
                     try
                     {
+                        long placing = System.Diagnostics.Stopwatch.GetTimestamp();
                         undrawn = BeginPast(shown.Ut);
+                        Spent(CostPart.Place, placing);
                         if (undrawn == UndrawnReason.None) published = RenderFrame(shown);
                         else if (undrawn == UndrawnReason.NearTerrain) held = HoldForGround(shown);
                     }
@@ -2278,9 +2281,12 @@ namespace Kerbcast
         private bool RenderFrame(ShownFrame shown)
         {
             bool past = shown.FromRecord;
+            long preparing = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                if (Picture.Prepare() == RigFrame.Blank)
+                bool blank = Picture.Prepare() == RigFrame.Blank;
+                if (past) Spent(CostPart.Prepare, preparing);
+                if (blank)
                 {
                     if (past) PublishUndrawn(shown, UndrawnReason.Unknown);
                     else PublishBlack();
@@ -2324,6 +2330,7 @@ namespace Kerbcast
                 if (_galaxyCam != null && (_layers & CameraLayers.Galaxy) != 0)
                 {
                     long t0 = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                    long galaxyStart = System.Diagnostics.Stopwatch.GetTimestamp();
                     /* By day in an atmosphere KSP tints the galaxy cube black, and a
                        black cube over a black clear is the clear: clearing gives the
                        same frame without a camera render (see GalaxyBlackout). */
@@ -2346,12 +2353,13 @@ namespace Kerbcast
                     if (_telemetry)
                         _phaseTimings.Record(RenderPhase.Galaxy,
                             (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * _msPerTick);
+                    if (past) Spent(CostPart.Galaxy, galaxyStart);
                 }
 
                 // Scaled layer: bracket the whole block (fader override
                 // bookkeeping + Render + restore) so the recorded cost matches
                 // the main-thread work this layer actually adds per tick.
-                long scaledStart = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                long scaledStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (_scaledCam != null && (_layers & CameraLayers.Scaled) != 0)
                 {
                     // ScaledSpaceFader disables scaled-body renderers globally
@@ -2453,6 +2461,7 @@ namespace Kerbcast
                 if (_telemetry && _scaledCam != null && (_layers & CameraLayers.Scaled) != 0)
                     _phaseTimings.Record(RenderPhase.Scaled,
                         (System.Diagnostics.Stopwatch.GetTimestamp() - scaledStart) * _msPerTick);
+                if (past) Spent(CostPart.Scaled, scaledStart);
 
                 /* The picture's local-layer changes are undone whatever throws in between. */
                 try
@@ -2508,6 +2517,7 @@ namespace Kerbcast
                 // vertical-flip correction, issue the readback, and record the
                 // Blit/Readback phase timings. All of it lives in CaptureCore so a second camera type
                 // reuses the exact streaming path.
+                long publishing = System.Diagnostics.Stopwatch.GetTimestamp();
                 double captureTsMs = KerbcastCore.FrameClockMs;
                 var rt = _capture.CaptureRt;
                 var meta = past
@@ -2518,6 +2528,11 @@ namespace Kerbcast
                 published = true;
                 NoteSent(shown);
                 Drew(past, shown, meta);
+                if (past)
+                {
+                    Spent(CostPart.Publish, publishing);
+                    KerbcastCore.Instance?.PictureCost.Published(FlightId);
+                }
             }
             catch (Exception ex)
             {

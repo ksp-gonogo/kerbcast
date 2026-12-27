@@ -512,7 +512,9 @@ namespace Kerbcast
             }
             finally
             {
-                StandInCost.Built(Stopwatch.GetTimestamp() - t0);
+                long spent = Stopwatch.GetTimestamp() - t0;
+                StandInCost.Built(spent);
+                KerbcastCore.Instance?.PictureCost.Add(CostPart.StandInBuild, spent * 1000.0 / Stopwatch.Frequency);
             }
         }
 

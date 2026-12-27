@@ -343,12 +343,17 @@ namespace Kerbcast
             long t0 = _telemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             try
             {
+                long begun = System.Diagnostics.Stopwatch.GetTimestamp();
                 _pastLayers.Begin(_nearCam, _farCam, _pastLook, Picture.LensBody, Picture.PastAltitudeM, Picture.NeedsGround, _integrationHost);
                 if (_telemetry) Telemetry.PastLayersBegin.Record(Telemetry.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - t0));
+                long shown = Spent(CostPart.Layers, begun);
                 Picture.BeforePastLayers(_pastLayers.Layer);
+                long grounded = Spent(CostPart.Show, shown);
                 PlaceGround(_pastLayers.Layer);
+                long rendering = Spent(CostPart.GroundDraw, grounded);
                 if ((_layers & CameraLayers.Far) != 0) _pastLayers.RenderFar();
                 if ((_layers & CameraLayers.Near) != 0) _pastLayers.RenderNear();
+                Spent(CostPart.Render, rendering);
             }
             finally
             {
@@ -383,6 +388,14 @@ namespace Kerbcast
             float far = _farCam != null ? _farCam.farClipPlane : _nearCam.farClipPlane;
             int seen = _nearCam.cullingMask | (_farCam != null ? _farCam.cullingMask : 0);
             sites.Show(body, _groundLens, turn, _pastLook, _nearCam.fieldOfView, aspect, rows, far, layer, seen);
+        }
+
+        /* Adds the time since `since` to this scene's first-picture cost, and returns now. */
+        private static long Spent(CostPart part, long since)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            KerbcastCore.Instance?.PictureCost.Add(part, (now - since) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            return now;
         }
 
         private static Quaternion ToUnity(DQuat q) => new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
