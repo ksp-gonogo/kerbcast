@@ -869,6 +869,11 @@ export interface CatalogVessel {
 	loaded?: boolean;
 	/** The craft the player is flying. */
 	active?: boolean;
+	/**
+	 * Has an antenna that can relay, as a network rule's `relayAntenna`
+	 * reads it. Absent from games older than network rules.
+	 */
+	relayAntenna?: boolean;
 }
 
 /**
@@ -1417,6 +1422,12 @@ export interface HelloPayload {
 	 * 1.12.
 	 */
 	networks?: boolean;
+	/**
+	 * True when `SaveNetwork` takes a `rule` and `NetworkDefinitions`
+	 * lists its members, once `networks` is. Absent from older sidecars,
+	 * which drop a rule.
+	 */
+	networkRules?: boolean;
 }
 
 /** The ground lens at one Tracking Station level. */
@@ -1481,6 +1492,48 @@ export interface NetworkVantageSpec {
 	fallback?: boolean;
 }
 
+/** How a craft's name must hold a network rule's text. */
+export enum NetworkNameMatch {
+	StartsWith = "startsWith",
+	Contains = "contains",
+	EndsWith = "endsWith",
+}
+
+/**
+ * A network rule's name term: literal text, with no wildcards, compared
+ * without regard to case.
+ */
+export interface NetworkNameRule {
+	match: NetworkNameMatch;
+	/** 1 to 64 characters, trimmed. */
+	text: string;
+}
+
+/**
+ * Which craft a saved camera network takes in beside its named vantages,
+ * each as a `vessel` vantage for as long as it exists and matches, so a
+ * craft launched later joins and one that is gone leaves. Every term given
+ * must match, and a rule gives at least one.
+ */
+export interface NetworkRule {
+	/**
+	 * Craft of any of these KSP vessel types: `Relay`, `Probe`, `Station`,
+	 * `Ship`, `Base`, `Lander`, `Rover`, `Plane` and the rest of KSP's
+	 * `VesselType` names, without regard to case.
+	 */
+	vesselTypes?: string[];
+	/**
+	 * True for craft with an antenna that can relay, loaded or not; false
+	 * for craft with none.
+	 */
+	relayAntenna?: boolean;
+	/**
+	 * Craft whose name starts with, holds or ends with a text. A renamed
+	 * craft is matched again by its new name.
+	 */
+	name?: NetworkNameRule;
+}
+
 /**
  * How long a camera network holds a vantage and how much clearer another
  * must be before it cuts. Absent fields keep the game's defaults.
@@ -1507,7 +1560,26 @@ export interface NetworkDefinition {
 	 * vessel.
 	 */
 	watch?: CommandAim;
+	/** The named vantages, as saved. Send these back to edit. */
 	vantages: NetworkVantageSpec[];
+	/** Absent for a network of named vantages only. */
+	rule?: NetworkRule;
+	/**
+	 * The craft `rule` matches now, whether or not they can be shown yet,
+	 * as `vessel` vantages in persistentId order. A craft both named in
+	 * `vantages` and matched by the rule is listed once, as named, and left
+	 * out here. The camera cuts between `vantages` then these, at most 64
+	 * in all, and reports each by its `vessel:<persistentId>` site key as
+	 * it does a named craft. Craft joining or leaving never raises
+	 * `revision`, so an edit begun before still saves; each change comes
+	 * as a new `network-definitions`. Absent with no rule; never sent back.
+	 */
+	ruleMembers?: NetworkVantageSpec[];
+	/**
+	 * Craft `rule` matches that the 64 vantage limit left out of
+	 * `ruleMembers`. Absent when none were.
+	 */
+	ruleMembersOmitted?: number;
 	options?: NetworkOptionsSpec;
 	/** Bumps on every change; send it back as `baseRevision` to edit. */
 	revision?: number;
@@ -1554,8 +1626,8 @@ export interface NetworkResultPayload {
 	/**
 	 * Why it was refused: `notOwner`, `notFound`, `stale`, `noVantages`,
 	 * `tooManyVantages`, `badVantage`, `badAim`, `badName`, `badNumber`,
-	 * `badToken`, `full`, `notRunning` (the game could not start its
-	 * camera) or `writeFailed`. A refusal changes nothing. New codes may
+	 * `badRule`, `badToken`, `full`, `notRunning` (the game could not
+	 * start its camera) or `writeFailed`. A refusal changes nothing. New codes may
 	 * appear.
 	 */
 	code?: string;
@@ -1615,8 +1687,17 @@ export interface SaveNetworkPayload {
 	name?: string;
 	/** A `vessel` aim, or absent to watch the active vessel. */
 	watch?: CommandAim;
-	/** 1 to 64 vantages. */
+	/**
+	 * Up to 64 named vantages, and at least one unless the network has a
+	 * rule.
+	 */
 	vantages: NetworkVantageSpec[];
+	/**
+	 * Craft to take in beside `vantages`. `null` removes the rule. Absent
+	 * keeps the rule an edited network already has (so a client that knows
+	 * nothing of rules never drops one), and makes a new network with none.
+	 */
+	rule?: NetworkRule | null;
 	options?: NetworkOptionsSpec;
 }
 

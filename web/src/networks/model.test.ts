@@ -1,4 +1,4 @@
-import { CameraKind, CameraLifecycle, CommandAimKind, CommandVantageKind } from "@ksp-gonogo/kerbcast";
+import { CameraKind, CameraLifecycle, CommandAimKind, CommandVantageKind, NetworkNameMatch } from "@ksp-gonogo/kerbcast";
 import type { CameraState, NetworkDefinition } from "@ksp-gonogo/kerbcast";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,6 +6,7 @@ import {
   filterVessels,
   memberStates,
   networkCamera,
+  ruleDescription,
   networkStatus,
   sortVesselTypes,
   vantageStateText,
@@ -85,6 +86,33 @@ describe("memberStates", () => {
   it("finds a member by site key when the order differs, and leaves one the camera lacks empty", () => {
     const live = memberStates(def, camera([{ siteKey: "vessel:7", state: "tooFar" }]));
     expect(live.map((v) => v?.state)).toEqual([undefined, "tooFar"]);
+  });
+});
+
+describe("rule members", () => {
+  it("joins a rule's craft to the camera's report by site key, after the named members", () => {
+    const ruled: NetworkDefinition = {
+      ...def,
+      rule: { relayAntenna: true },
+      ruleMembers: [{ vantage: { kind: CommandVantageKind.Vessel, persistentId: 9 } }],
+    };
+    const live = memberStates(
+      ruled,
+      camera([
+        { siteKey: "KSC", state: "ok" },
+        { siteKey: "vessel:7", state: "gone" },
+        { siteKey: "vessel:9", state: "occluded", active: true },
+      ]),
+    );
+    expect(live.map((v) => v?.state)).toEqual(["ok", "gone", "occluded"]);
+    expect(live[2]?.active).toBe(true);
+  });
+
+  it("describes a rule in words", () => {
+    expect(ruleDescription({ vesselTypes: ["Relay", "Probe", "Station"] })).toBe("relays, probes and stations");
+    expect(ruleDescription({ relayAntenna: false, name: { match: NetworkNameMatch.EndsWith, text: "Sat" } })).toBe(
+      'craft with no relay antenna whose name ends with "Sat"',
+    );
   });
 });
 

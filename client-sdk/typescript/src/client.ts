@@ -1988,6 +1988,8 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
   private _networksOmitted = 0;
   /** Whether the connected sidecar's `hello` said it takes camera network saves. */
   private _supportsNetworks = false;
+  /** Whether the connected sidecar's `hello` said a network save takes a `rule`. */
+  private _networkRulesSupported = false;
   /** Save and delete requests awaiting their `network-result`, by token: a retry can overlap the try it repeats. */
   private readonly networkRequests = new Map<string, Set<(result: NetworkResultPayload) => void>>();
   private _lastContactAt: number | null = null;
@@ -2296,6 +2298,15 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
   }
 
   /**
+   * Whether {@link saveNetwork} takes a `rule` and {@link networks} lists the
+   * craft it matches as `ruleMembers`. An older game drops a rule and saves
+   * the named vantages alone.
+   */
+  get supportsNetworkRules(): boolean {
+    return this._supportsNetworks && this._networkRulesSupported;
+  }
+
+  /**
    * Create a saved camera network (no `networkId`) or replace one. Every
    * viewer sees the change in {@link networks}, and the network's camera
    * appears in or updates in the camera list. Pass the `revision` you edited
@@ -2468,6 +2479,7 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
     this._anchorsSupported = false;
     this._sizeHoldSupported = false;
     this._supportsNetworks = false;
+    this._networkRulesSupported = false;
     this.slotCount = 0;
     this.session = null;
     this._renegotiateSupported = false;
@@ -3570,6 +3582,7 @@ export class KerbcastClient extends TypedEmitter<KerbcastClientEvents> {
         this._renegotiateSupported = msg.content.renegotiate === true;
         this._maxSlots = msg.content.maxSlots ?? Number.POSITIVE_INFINITY;
         this._supportsNetworks = msg.content.networks === true;
+        this._networkRulesSupported = msg.content.networkRules === true;
         if (msg.content.resume === true) this._sendResume();
         this._sendHeldSizes();
         /* A new connection starts with no anchors on the sidecar. */

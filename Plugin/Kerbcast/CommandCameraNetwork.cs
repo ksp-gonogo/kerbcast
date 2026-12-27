@@ -113,7 +113,8 @@ namespace Kerbcast
         private bool _subscribed;
 
         public string Name { get; private set; }
-        public bool NoView => _switch.NoView;
+        /* No vantage can see the craft, which a network with none at all (a rule nothing matches yet) never can. */
+        public bool NoView => _entries.Count == 0 || _switch.NoView;
         public int Count => _entries.Count;
 
         public CommandCameraNetwork(NetworkWiring wiring, string name, IList<NetworkVantageSpec> vantages, NetworkTuning tuning)
@@ -371,7 +372,7 @@ namespace Kerbcast
         }
 
         /* No vantage can stand in, so the feed blanks rather than show the craft from a place it may not be seen from. */
-        public bool NothingPlaceable => _switch.NothingPlaceable;
+        public bool NothingPlaceable => _entries.Count == 0 || _switch.NothingPlaceable;
 
         /* Gates and scores every vantage from what its own site knows, into _states, _scores, _labels and _keys. */
         private void Score(double ut, int count)

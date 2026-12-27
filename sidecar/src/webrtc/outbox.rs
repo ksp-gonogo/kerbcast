@@ -703,6 +703,9 @@ mod tests {
                 name: format!("Network {i}"),
                 watch: None,
                 vantages: vec![vantage.clone(); 64],
+                rule: None,
+                rule_members: None,
+                rule_members_omitted: None,
                 options: None,
                 revision: 1,
                 flight_id: Some(0xFFFF_0000 + i),
@@ -736,6 +739,7 @@ mod tests {
                 situation: "ORBITING".into(),
                 loaded: false,
                 active: false,
+                relay_antenna: None,
             })
             .collect();
         let msg = ServerMessage::SiteCatalog(SiteCatalogPayload {

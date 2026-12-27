@@ -1,13 +1,13 @@
 /**
  * Mock camera networks for ?mock=1: a site catalog of stations and craft,
- * four starting networks, and a stand-in for the game's scoring that moves
+ * five starting networks (one taking in craft by rule), and a stand-in for the game's scoring that moves
  * each running network between its members, so the cards and the feed names
  * change as a real one's would. Each running network is a command camera on
  * the MockSidecar carrying the `commandCentre.network` block the game sends,
  * and the MockSidecar answers saves and deletes as the game does.
  */
 
-import { CameraKind, CameraLifecycle, CommandAimKind, CommandVantageKind, SiteKind } from "@ksp-gonogo/kerbcast";
+import { CameraKind, CameraLifecycle, CommandAimKind, CommandVantageKind, craftMatchesRule, SiteKind } from "@ksp-gonogo/kerbcast";
 import type {
   CatalogStation,
   CatalogVessel,
@@ -19,6 +19,7 @@ import type {
   SiteCatalogPayload,
 } from "@ksp-gonogo/kerbcast";
 import type { MockCameraInit, MockSidecar } from "@ksp-gonogo/kerbcast/testing";
+import { networkMembers } from "../networks/model";
 import { MOCK_COMMAND_FRAME_HEIGHT } from "./commandScenarios";
 
 const ACTIVE_PID = 1001;
@@ -65,10 +66,10 @@ const vessel = (
 const VESSELS: CatalogVessel[] = [
   vessel(ACTIVE_PID, "Kerbal X", "Ship", "Kerbin", "ORBITING", { loaded: true, active: true }),
   vessel(1015, "Chase Plane", "Plane", "Kerbin", "FLYING", { loaded: true }),
-  vessel(1002, "Comms Relay", "Relay", "Kerbin", "ORBITING"),
-  vessel(1005, "Relay K2", "Relay", "Kerbin", "ORBITING"),
-  vessel(1006, "Relay K3", "Relay", "Kerbin", "ORBITING"),
-  vessel(1008, "KSS Gateway", "Station", "Kerbin", "ORBITING"),
+  vessel(1002, "Comms Relay", "Relay", "Kerbin", "ORBITING", { relayAntenna: true }),
+  vessel(1005, "Relay K2", "Relay", "Kerbin", "ORBITING", { relayAntenna: true }),
+  vessel(1006, "Relay K3", "Relay", "Kerbin", "ORBITING", { relayAntenna: true }),
+  vessel(1008, "KSS Gateway", "Station", "Kerbin", "ORBITING", { relayAntenna: true }),
   vessel(1007, "Mun Orbiter", "Probe", "Mun", "ORBITING"),
   vessel(1012, "Rover Two", "Rover", "Mun", "LANDED"),
   vessel(1010, "Minmus Base", "Base", "Minmus", "LANDED"),
@@ -140,7 +141,25 @@ const INITIAL: NetworkDefinition[] = [
     vantages: [st("KSC"), st("Baikerbanur")],
     revision: 1,
   },
+  {
+    networkId: "n4",
+    name: "Relay sky",
+    vantages: [st("KSC", { fallback: true })],
+    rule: { vesselTypes: ["Relay"], relayAntenna: true },
+    ruleMembers: [vs(1002), vs(1005), vs(1006)],
+    revision: 1,
+    flightId: 404,
+  },
 ];
+
+/* The craft a rule takes in, as the game finds them, leaving out the named ones. */
+function ruleMembersOf(def: NetworkDefinition): NetworkVantageSpec[] | undefined {
+  const rule = def.rule;
+  if (!rule) return undefined;
+  const named = new Set(def.vantages.map((v) => keyOf(v.vantage)));
+  return VESSELS.filter((c) => craftMatchesRule(rule, c) && !named.has(`vessel:${c.persistentId}`))
+    .map((c) => vs(c.persistentId));
+}
 
 /* Mun watch shows a member in every state the game sends, and one it may send later; Polar net has no view. */
 const FIXED_STATES: Record<string, Record<string, { state: string; occluder?: string }>> = {
@@ -229,7 +248,7 @@ export function installMockNetworks(sidecar: MockSidecar): MockNetworks {
   const defs = (): ReadonlyArray<NetworkDefinition> => sidecar.networks;
 
   const status = (def: NetworkDefinition) => {
-    const states = def.vantages.map((spec, i) => ({ spec, ...stateOf(def, spec, i, t) }));
+    const states = networkMembers(def).map((spec, i) => ({ spec, ...stateOf(def, spec, i, t) }));
     const l = live.get(def.networkId) ?? { activeKey: null, cutAt: -999 };
     const current = states.find((s) => keyOf(s.spec.vantage) === l.activeKey);
     const firstOk = states.find((s) => s.state === "ok");
@@ -340,6 +359,8 @@ export function installMockNetworks(sidecar: MockSidecar): MockNetworks {
     editable: new URLSearchParams(globalThis.location?.search ?? "").get("networksLocked") !== "1",
     answerDelayMs: 300,
     onSave: (def, created) => {
+      const members = ruleMembersOf(def);
+      if (members) def.ruleMembers = members;
       const flightId = created ? nextFlightId++ : def.flightId;
       if (flightId === undefined) return undefined;
       if (created) sidecar.addCamera(initFor(def, flightId));
@@ -363,8 +384,9 @@ export function installMockNetworks(sidecar: MockSidecar): MockNetworks {
       const def = defs().find((d) => d.flightId === flightId);
       if (!def) return null;
       const l = live.get(def.networkId);
-      const idx = def.vantages.findIndex((v) => keyOf(v.vantage) === l?.activeKey);
-      const spec = def.vantages[idx];
+      const members = networkMembers(def);
+      const idx = members.findIndex((v) => keyOf(v.vantage) === l?.activeKey);
+      const spec = members[idx];
       return { name: def.name, via: spec ? labelOf(spec) : "", hue: HUES[Math.max(0, idx) % HUES.length]! };
     });
     tracks.set(flightId, track);

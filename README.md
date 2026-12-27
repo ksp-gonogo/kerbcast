@@ -45,6 +45,8 @@ Automatically placed close to the active launchpad, it tracks the active craft a
 
 From settings in the Kerbcast UI, create groups of ground stations and craft that produce a shared feed of the best current visual of the target craft. They save along with your game, so you can create consistent satellite networks for visual fidelity.
 
+A network can also take in craft by rule, such as every relay, or every craft whose name starts with "Relay". Craft that match join by themselves, including ones you launch later.
+
 Right now, any craft can contribute a feed and there is no physical telescope part.
 
 <p align="center">

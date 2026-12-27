@@ -575,8 +575,9 @@ namespace Kerbcast
                 error = "Kerbcast is not running in this scene";
                 return 0;
             }
-            var specs = new List<NetworkVantageSpec>(n.Vantages.Count);
-            foreach (var v in n.Vantages)
+            var members = n.Members();
+            var specs = new List<NetworkVantageSpec>(members.Count);
+            foreach (var v in members)
                 specs.Add(new NetworkVantageSpec { Vantage = v.Vantage, Label = v.Label, Fallback = v.Fallback });
             CommandAim aim = carried?.Aim;
             if (carried == null)
@@ -589,7 +590,7 @@ namespace Kerbcast
                 }
             }
             return provider.CreateSavedNetwork(n.FlightId, specs, n.Name, n.Tuning, aim, core.CameraFlightIds(), out error,
-                carried?.Orbit, carried?.Shown ?? double.NaN);
+                carried?.Orbit, carried?.Shown ?? double.NaN, ruled: n.Rule != null);
         }
 
         /* False while a flight scene is still putting its craft in place; every other scene has them from the game state it starts with. */
@@ -619,10 +620,11 @@ namespace Kerbcast
             var core = KerbcastCore.Instance;
             var provider = core?.CommandProvider;
             if (provider == null || !provider.IsNetwork(n.FlightId)) return false;
-            var specs = new List<NetworkVantageSpec>(n.Vantages.Count);
-            foreach (var v in n.Vantages)
+            var members = n.Members();
+            var specs = new List<NetworkVantageSpec>(members.Count);
+            foreach (var v in members)
                 specs.Add(new NetworkVantageSpec { Vantage = v.Vantage, Label = v.Label, Fallback = v.Fallback });
-            if (!provider.SetNetworkVantages(n.FlightId, specs, n.Tuning, out string error))
+            if (!provider.SetNetworkVantages(n.FlightId, specs, n.Tuning, out string error, ruled: n.Rule != null))
             {
                 Debug.LogWarning($"[Kerbcast][CMDCAM] saved network '{n.Name}' cam={n.FlightId}: {error}");
                 return false;

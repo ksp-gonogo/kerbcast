@@ -21,6 +21,12 @@ namespace Kerbcast
         /* The craft networks.cfg keeps for the watch until the game saves the merge that moved it; 0 with none pending. */
         public uint WatchUnsavedMergeOf;
         public List<SavedVantage> Vantages = new List<SavedVantage>();
+        /* Null for a network of named vantages only. */
+        public NetworkRule Rule;
+        /* The craft Rule matches now, after the named vantages and within NetworkMath.MaxVantages of them; never stored. */
+        public List<uint> RuleMembers = new List<uint>();
+        /* Craft Rule matches that the limit left out. */
+        public int RuleMembersOmitted;
         /* NaN keeps the game's default. */
         public double MinHoldUt = double.NaN, MinHoldRealSeconds = double.NaN, MarginStops = double.NaN;
         /* Bumps on every change; a viewer's retarget bumps only this. */
@@ -47,6 +53,27 @@ namespace Kerbcast
                 if (!double.IsNaN(MarginStops)) t.MarginStops = MarginStops;
                 return t;
             }
+        }
+
+        /* What the camera cuts between: the named vantages, then a craft vantage for each rule member. */
+        public List<SavedVantage> Members()
+        {
+            var all = new List<SavedVantage>(Vantages.Count + RuleMembers.Count);
+            all.AddRange(Vantages);
+            foreach (var pid in RuleMembers) all.Add(new SavedVantage { Vantage = CommandVantage.Vessel(pid) });
+            return all;
+        }
+
+        /* Takes the rule's matches among `craft` (NetworkRuleMembers.Match). True when the members changed. */
+        public bool SetRuleMembers(List<RuleCraft> craft)
+        {
+            int left = 0;
+            var next = Rule == null ? new List<uint>() : NetworkRuleMembers.Match(Rule, Vantages, craft, out left);
+            bool changed = left != RuleMembersOmitted || next.Count != RuleMembers.Count;
+            for (int i = 0; !changed && i < next.Count; i++) changed = next[i] != RuleMembers[i];
+            RuleMembers = next;
+            RuleMembersOmitted = left;
+            return changed;
         }
 
         /*
@@ -90,6 +117,54 @@ namespace Kerbcast
     }
 
     internal enum SavedWatchStart { None, Aim, Wait, Missing }
+
+    /* One craft in the game, as much of it as a NetworkRule asks about. */
+    internal struct RuleCraft
+    {
+        public uint PersistentId;
+        /* Its VesselType's name. */
+        public string VesselType;
+        public bool RelayAntenna;
+        public string Name;
+    }
+
+    internal static class NetworkRuleMembers
+    {
+        /* Reused by every Match: rules are matched on the main thread only. */
+        private static readonly HashSet<uint> Taken = new HashSet<uint>();
+
+        /*
+         * The craft `rule` takes in, by persistentId. A craft already named
+         * as a vantage is counted once, as named. Matches go in persistentId
+         * order, so the same craft give the same list in every scene, and
+         * stop where they would take the network past
+         * NetworkMath.MaxVantages; `omitted` counts the rest.
+         */
+        public static List<uint> Match(NetworkRule rule, IList<SavedVantage> named, List<RuleCraft> craft, out int omitted)
+        {
+            omitted = 0;
+            var members = new List<uint>();
+            if (rule == null || craft == null) return members;
+            var taken = Taken;
+            taken.Clear();
+            foreach (var sv in named)
+                if (sv.Vantage.Kind == CommandVantageKind.Vessel) taken.Add(sv.Vantage.PersistentId);
+            for (int i = 0; i < craft.Count; i++)
+            {
+                var c = craft[i];
+                if (c.PersistentId != 0 && rule.Matches(c.VesselType, c.RelayAntenna, c.Name) && taken.Add(c.PersistentId)) members.Add(c.PersistentId);
+            }
+            taken.Clear();
+            members.Sort();
+            int room = Math.Max(0, NetworkMath.MaxVantages - named.Count);
+            if (members.Count > room)
+            {
+                omitted = members.Count - room;
+                members.RemoveRange(room, omitted);
+            }
+            return members;
+        }
+    }
 
     /* Saved networks whose watched craft could not be found while their scene loaded, each with the craft it waits for. */
     internal sealed class SavedWatchWaits
@@ -211,6 +286,12 @@ namespace Kerbcast
             if (existing != null && r.BaseRevision >= 0 && (r.BaseRevision < existing.ContentRevision || r.BaseRevision > existing.Revision))
                 return SavedNetworkOutcome.Refused(token, r.NetworkId, SavedNetworkCodes.Stale,
                     $"the network changed since revision {r.BaseRevision}; it is at {existing.Revision}");
+            /* An edit that does not name a rule keeps the stored one, so a client that knows nothing of rules never drops one. */
+            if (existing != null && !r.RuleGiven)
+            {
+                r.Rule = existing.Rule;
+                r.RuleGiven = true;
+            }
             var refused = Check(r);
             if (refused != null) return SavedNetworkOutcome.Refused(token, r.NetworkId, refused[0], refused[1]);
             int slot = existing != null ? existing.Slot : FreeSlot();
@@ -236,6 +317,12 @@ namespace Kerbcast
                     if (merge == 0) merge = PendingMergeOf(priorVantages, live);
                 }
                 n.Vantages.Add(new SavedVantage { Vantage = vantage, Label = CleanLabel(v.Label), Fallback = v.Fallback, UnsavedMergeOf = merge });
+            }
+            n.Rule = r.Rule?.Cleaned();
+            if (n.Rule == null)
+            {
+                n.RuleMembers = new List<uint>();
+                n.RuleMembersOmitted = 0;
             }
             n.MinHoldUt = r.MinHoldUt;
             n.MinHoldRealSeconds = r.MinHoldRealSeconds;
@@ -424,7 +511,8 @@ namespace Kerbcast
         {
             string name = r.Name?.Trim() ?? "";
             if (name.Length > MaxNameLength) return new[] { SavedNetworkCodes.BadName, $"a name takes at most {MaxNameLength} characters" };
-            if (r.Vantages == null || r.Vantages.Count == 0) return new[] { SavedNetworkCodes.NoVantages, "a network needs at least one vantage" };
+            if (r.Vantages == null || (r.Vantages.Count == 0 && r.Rule == null))
+                return new[] { SavedNetworkCodes.NoVantages, "a network needs at least one vantage or a rule" };
             if (r.Vantages.Count > NetworkMath.MaxVantages)
                 return new[] { SavedNetworkCodes.TooManyVantages, $"a network takes at most {NetworkMath.MaxVantages} vantages" };
             for (int i = 0; i < r.Vantages.Count; i++)
@@ -441,6 +529,8 @@ namespace Kerbcast
             }
             if (!AtLeastZeroOrUnset(r.MinHoldUt) || !AtLeastZeroOrUnset(r.MinHoldRealSeconds) || !AtLeastZeroOrUnset(r.MarginStops))
                 return new[] { SavedNetworkCodes.BadNumber, "hold times and margin must be finite, 0 or more" };
+            string badRule = r.Rule?.Invalid();
+            if (badRule != null) return new[] { SavedNetworkCodes.BadRule, badRule };
             return null;
         }
 
@@ -496,6 +586,9 @@ namespace Kerbcast
             to.WatchPersistentId = from.WatchPersistentId;
             to.WatchUnsavedMergeOf = from.WatchUnsavedMergeOf;
             to.Vantages = new List<SavedVantage>(from.Vantages);
+            to.Rule = from.Rule;
+            to.RuleMembers = new List<uint>(from.RuleMembers);
+            to.RuleMembersOmitted = from.RuleMembersOmitted;
             to.MinHoldUt = from.MinHoldUt;
             to.MinHoldRealSeconds = from.MinHoldRealSeconds;
             to.MarginStops = from.MarginStops;
@@ -557,6 +650,15 @@ namespace Kerbcast
                     }
                     if (sv.Label != null) Line(sb, 3, "label", sv.Label);
                     if (sv.Fallback) Line(sb, 3, "fallback", "True");
+                    sb.Append("\t\t}\n");
+                }
+                if (n.Rule != null)
+                {
+                    sb.Append("\t\tRULE\n\t\t{\n");
+                    if (n.Rule.VesselTypes != null)
+                        foreach (var t in n.Rule.VesselTypes) Line(sb, 3, "vesselType", t);
+                    if (n.Rule.RelayAntenna.HasValue) Line(sb, 3, "relayAntenna", n.Rule.RelayAntenna.Value ? "True" : "False");
+                    if (n.Rule.NameMatch != null) Line(sb, 3, "name" + char.ToUpperInvariant(n.Rule.NameMatch[0]) + n.Rule.NameMatch.Substring(1), n.Rule.NameText);
                     sb.Append("\t\t}\n");
                 }
                 sb.Append("\t}\n");
@@ -665,12 +767,53 @@ namespace Kerbcast
                     Fallback = string.Equals(vn.Value("fallback"), "True", StringComparison.OrdinalIgnoreCase),
                 });
             }
-            if (n.Vantages.Count == 0 || n.Vantages.Count > NetworkMath.MaxVantages)
+            var ruleNode = node.Child("RULE");
+            if (ruleNode != null)
+            {
+                n.Rule = RuleFrom(ruleNode, out bad);
+                if (n.Rule == null) return null;
+            }
+            /* A rule may stand alone: its network waits for craft to match. */
+            if ((n.Vantages.Count == 0 && n.Rule == null) || n.Vantages.Count > NetworkMath.MaxVantages)
             {
                 bad = $"{n.Vantages.Count} vantages";
                 return null;
             }
             return n;
+        }
+
+        /* Null with `bad` set for a rule this version cannot read whole, which a newer one wrote: half of it would match craft it was never meant to. */
+        private static NetworkRule RuleFrom(CfgNode node, out string bad)
+        {
+            bad = null;
+            var rule = new NetworkRule();
+            if (node.ChildNodes.Count > 0) bad = "a rule this version can not read";
+            foreach (var kv in node.Values)
+            {
+                if (bad != null) break;
+                switch (kv.Key)
+                {
+                    case "vesselType":
+                        (rule.VesselTypes ?? (rule.VesselTypes = new List<string>())).Add(kv.Value);
+                        break;
+                    case "relayAntenna":
+                        if (bool.TryParse(kv.Value, out bool relay)) rule.RelayAntenna = relay;
+                        else bad = $"rule relayAntenna '{kv.Value}'";
+                        break;
+                    case "nameStartsWith":
+                    case "nameContains":
+                    case "nameEndsWith":
+                        if (rule.NameMatch != null) bad = "a rule with two name terms";
+                        rule.NameMatch = char.ToLowerInvariant(kv.Key[4]) + kv.Key.Substring(5);
+                        rule.NameText = kv.Value;
+                        break;
+                    default:
+                        bad = $"rule term '{kv.Key}' this version can not read";
+                        break;
+                }
+            }
+            if (bad == null) bad = rule.Invalid();
+            return bad == null ? rule.Cleaned() : null;
         }
 
         private static CommandVantage VantageFrom(CfgNode n)
@@ -776,6 +919,31 @@ namespace Kerbcast
                 sb.Append(",\"fallback\":").Append(sv.Fallback ? "true" : "false").Append('}');
             }
             sb.Append(']');
+            if (n.Rule != null)
+            {
+                sb.Append(",\"rule\":{");
+                bool term = false;
+                if (n.Rule.VesselTypes != null)
+                {
+                    sb.Append("\"vesselTypes\":[");
+                    for (int i = 0; i < n.Rule.VesselTypes.Count; i++) sb.Append(i > 0 ? "," : "").Append(Str(n.Rule.VesselTypes[i]));
+                    sb.Append(']');
+                    term = true;
+                }
+                if (n.Rule.RelayAntenna.HasValue)
+                {
+                    sb.Append(term ? "," : "").Append("\"relayAntenna\":").Append(n.Rule.RelayAntenna.Value ? "true" : "false");
+                    term = true;
+                }
+                if (n.Rule.NameMatch != null)
+                    sb.Append(term ? "," : "").Append("\"name\":{\"match\":").Append(Str(n.Rule.NameMatch)).Append(",\"text\":").Append(Str(n.Rule.NameText)).Append('}');
+                sb.Append("},\"ruleMembers\":[");
+                for (int i = 0; i < n.RuleMembers.Count; i++)
+                    sb.Append(i > 0 ? "," : "").Append("{\"vantage\":{\"kind\":\"vessel\",\"persistentId\":")
+                        .Append(n.RuleMembers[i].ToString(inv)).Append("},\"fallback\":false}");
+                sb.Append(']');
+                if (n.RuleMembersOmitted > 0) sb.Append(",\"ruleMembersOmitted\":").Append(n.RuleMembersOmitted.ToString(inv));
+            }
             if (n.HasOptions)
             {
                 sb.Append(",\"options\":{");
@@ -848,6 +1016,8 @@ namespace Kerbcast
         }
 
         public IReadOnlyList<CfgNode> ChildNodes => _children;
+
+        public IReadOnlyList<KeyValuePair<string, string>> Values => _values;
 
         /* The node as it was read, values first, for a network kept unread. */
         public void Write(StringBuilder sb, int depth)

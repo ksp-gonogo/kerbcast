@@ -1744,7 +1744,9 @@ namespace Kerbcast
         private int _sitesLoggedStations = -1;
 
         /* Every craft the game knows that has not been destroyed, for the site catalog. */
-        private static void CatalogVessels(List<CatalogVessel> into)
+        private readonly NetworkRuleCraft _catalogRelays = new NetworkRuleCraft();
+
+        private void CatalogVessels(List<CatalogVessel> into)
         {
             into.Clear();
             var all = FlightGlobals.Vessels;
@@ -1762,6 +1764,7 @@ namespace Kerbcast
                     Situation = v.situation.ToString(),
                     Loaded = v.loaded,
                     Active = v == active,
+                    RelayAntenna = _catalogRelays.Relay(v),
                 });
             }
         }

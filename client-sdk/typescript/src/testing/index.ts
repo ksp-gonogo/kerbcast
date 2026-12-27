@@ -177,7 +177,8 @@ export interface MockNetworkOptions {
   answerDelayMs?: number;
   /**
    * Called when an automatic save is accepted, before the new definitions go
-   * out, so a harness can add or update the network's camera. Return the
+   * out, so a harness can add or update the network's camera, or fill in
+   * `def.ruleMembers` with the craft its rule matches (none by default). Return the
    * flight id it runs as, or undefined to leave it not running.
    */
   onSave?: (def: NetworkDefinition, created: boolean) => number | undefined;
@@ -376,7 +377,7 @@ export class MockSidecar {
         maxAnchorsPerCamera: 16,
         sizeHold: true,
         ...(this._maxSlots !== null ? { renegotiate: true, maxSlots: this._maxSlots } : {}),
-        ...(this._networks !== null ? { networks: true } : {}),
+        ...(this._networks !== null ? { networks: true, networkRules: true } : {}),
       },
     });
     this._sendToClient({ type: "camera-snapshot", content: { cameras: Array.from(this._cameras.values()) } });
@@ -598,13 +599,20 @@ export class MockSidecar {
       text,
     });
     const networks = this._networks ?? [];
-    if (req.vantages.length === 0) return refuse("noVantages", "a network needs at least one vantage");
+    const existing = req.networkId !== undefined ? networks.find((n) => n.networkId === req.networkId) : undefined;
+    /* An edit that leaves `rule` out keeps the stored one; null removes it. */
+    const rule = req.rule === undefined ? existing?.rule : (req.rule ?? undefined);
+    if (req.vantages.length === 0 && !rule) return refuse("noVantages", "a network needs at least one vantage or a rule");
     if (req.vantages.length > MAX_NETWORK_VANTAGES) {
       return refuse("tooManyVantages", `at most ${MAX_NETWORK_VANTAGES} vantages`);
     }
     if ((req.name ?? "").length > MAX_NETWORK_NAME) return refuse("badName", `at most ${MAX_NETWORK_NAME} characters`);
+    if (rule && rule.vesselTypes === undefined && rule.relayAntenna === undefined && rule.name === undefined) {
+      return refuse("badRule", "a rule needs at least one term");
+    }
+    if (rule?.vesselTypes?.length === 0) return refuse("badRule", "vesselTypes needs at least one type");
+    if (rule?.name && rule.name.text.trim().length === 0) return refuse("badRule", "name needs some text to match");
     const name = req.name?.trim() || "Camera network";
-    const existing = req.networkId !== undefined ? networks.find((n) => n.networkId === req.networkId) : undefined;
     if (req.networkId !== undefined && !existing) return refuse("notFound", `no network ${req.networkId}`);
     if (existing?.owner) return refuse("notOwner", `${existing.owner} made this network`);
     const made = req.networkId === undefined ? networks.find((n) => n.createToken === req.token) : undefined;
@@ -617,6 +625,7 @@ export class MockSidecar {
       name,
       ...(req.watch !== undefined ? { watch: req.watch } : {}),
       vantages: req.vantages,
+      ...(rule ? { rule, ruleMembers: (req.rule === undefined ? existing?.ruleMembers : undefined) ?? [] } : {}),
       ...(req.options !== undefined ? { options: req.options } : {}),
       revision: (existing?.revision ?? 0) + 1,
       ...(existing?.flightId !== undefined ? { flightId: existing.flightId } : {}),

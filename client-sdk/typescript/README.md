@@ -473,6 +473,67 @@ the list changing comes back as an `error` event with code
 `ErrorCode.CommandTargetUnknown`. Before the game has reported the camera's
 list, the aim is sent and the game decides.
 
+### Camera networks
+
+A camera network is one camera that cuts between several vantages to keep
+the clearest view of its craft. `saveNetwork` saves one with the game, and
+`networks()` lists every network with its `revision`; send that back as
+`baseRevision` to edit, or the save is refused as `stale`.
+
+A network can also take in craft by rule, so a craft launched later that
+matches joins and one that is gone leaves. A rule's terms are
+`vesselTypes` (KSP's vessel types, such as `Relay`, `Probe` or `Station`),
+`relayAntenna` (true for craft with an antenna that can relay, false for
+craft with none) and `name` (literal text the craft's name starts with,
+contains or ends with, without regard to case; no wildcards). Every term
+given must match, and debris joins only when `vesselTypes` names
+`Debris`.
+
+```ts
+declare const client: KerbcastClient; // connected as above
+
+if (client.supportsNetworkRules) {
+  await client.saveNetwork({
+    name: "Relays",
+    vantages: [],
+    rule: {
+      vesselTypes: ["Relay"],
+      relayAntenna: true,
+      name: { match: NetworkNameMatch.StartsWith, text: "Relay" },
+    },
+  });
+}
+
+for (const net of client.networks()) {
+  // Named members are `vantages`; the craft the rule matches now are `ruleMembers`.
+  console.log(net.name, net.vantages.length, net.ruleMembers?.length ?? 0);
+}
+
+// How many listed craft each term takes, and the whole rule, before saving.
+const counts = countRuleMatches({ relayAntenna: true }, client.siteCatalog()?.vessels ?? []);
+```
+
+- A network with a rule needs no named vantage. Until a craft matches it
+  shows no view, with its feed blank, then picks craft up as they match
+- A network holds at most 64 vantages in all: named vantages first, then
+  the rule's craft in `persistentId` order, with `ruleMembersOmitted`
+  counting any left out
+- A craft both named in `vantages` and matched by the rule appears once,
+  as a named vantage, and is left out of `ruleMembers`
+- `ruleMembers` lists every craft the rule matches as soon as it exists,
+  before it can be shown, so a host can bind to it early. The camera's
+  `commandCentre.network.vantages` reports each by its `vessel:<persistentId>`
+  site key, on air or why it cannot see, exactly as for a named craft
+- Craft joining and leaving does not change `revision`, so an edit begun
+  before still saves; each change arrives as a new `networks` event
+- On an edit, leaving `rule` out keeps the stored rule and `rule: null`
+  removes it, so a client that knows nothing of rules never drops one
+- A rule is matched again when a craft is made, docked, undocked,
+  destroyed, recovered, renamed or retyped, and at least every 30 s
+- `countRuleMatches` and `craftMatchesRule` read a rule against the site
+  catalog's craft (which carry `relayAntenna`) the way the game does
+- A game older than this drops a rule: check `supportsNetworkRules` first
+
 ### The command lock
 
 A mod in game can take a lock on every command camera's aim

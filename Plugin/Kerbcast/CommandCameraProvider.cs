@@ -111,14 +111,20 @@ namespace Kerbcast
             return flightId;
         }
 
-        /* A saved network's camera, under the flightId its slot fixes (CameraId.NetworkWireId). 0 with `error` set when that id is in use or the list is refused. */
+        /*
+         * A saved network's camera, under the flightId its slot fixes
+         * (CameraId.NetworkWireId). 0 with `error` set when that id is in use
+         * or the list is refused. A ruled network (`ruled`) may have no
+         * vantage yet, and is built even when none resolves: it stands at the
+         * home station with its feed blank until a craft joins.
+         */
         public uint CreateSavedNetwork(uint flightId, IList<NetworkVantageSpec> vantages, string name, NetworkTuning tuning, CommandAim aim,
-            IReadOnlyCollection<uint> taken, out string error, Orbit aimOrbit = null, double shownFov = double.NaN)
+            IReadOnlyCollection<uint> taken, out string error, Orbit aimOrbit = null, double shownFov = double.NaN, bool ruled = false)
         {
-            error = NetworkInvalid(vantages, tuning);
+            error = NetworkInvalid(vantages, tuning, ruled);
             if (error == null && (taken.Contains(flightId) || _feeds.Any(f => f.FlightId == flightId))) error = $"cam={flightId} is already in use";
             if (error != null) return 0;
-            var feed = new Feed(this, null, name, "", flightId, new List<NetworkVantageSpec>(vantages), tuning);
+            var feed = new Feed(this, null, name, "", flightId, new List<NetworkVantageSpec>(vantages), tuning) { Ruled = ruled };
             if (aim != null) feed.SetAim(aim, aimOrbit);
             feed.PendingShownFov = shownFov;
             _feeds.Add(feed);
@@ -146,11 +152,12 @@ namespace Kerbcast
         }
 
         /* Replaces a network camera's list, built or not. False when `flightId` is no network camera; `error` says why the list is refused. */
-        public bool SetNetworkVantages(uint flightId, IList<NetworkVantageSpec> vantages, NetworkTuning? tuning, out string error)
+        public bool SetNetworkVantages(uint flightId, IList<NetworkVantageSpec> vantages, NetworkTuning? tuning, out string error, bool? ruled = null)
         {
             var feed = _feeds.FirstOrDefault(f => f.IsNetwork && f.FlightId == flightId);
-            error = feed == null ? "not a network camera" : NetworkInvalid(vantages, tuning ?? feed.Tuning);
+            error = feed == null ? "not a network camera" : NetworkInvalid(vantages, tuning ?? feed.Tuning, ruled ?? feed.Ruled);
             if (error != null) return false;
+            if (ruled.HasValue) feed.Ruled = ruled.Value;
             feed.SetVantages(new List<NetworkVantageSpec>(vantages), tuning ?? feed.Tuning);
             return true;
         }
@@ -163,10 +170,10 @@ namespace Kerbcast
         /* Every site key a network camera's vantages have or will have, null when `flightId` is no network camera. */
         public List<string> NetworkSiteKeys(uint flightId) => _feeds.FirstOrDefault(f => f.IsNetwork && f.FlightId == flightId)?.NetworkSiteKeys();
 
-        /* Null when the list is usable, else why not: a network needs at least one vantage, at most NetworkMath.MaxVantages, each well formed. */
-        internal static string NetworkInvalid(IList<NetworkVantageSpec> vantages, NetworkTuning tuning)
+        /* Null when the list is usable, else why not: a network needs at least one vantage (none for a ruled one), at most NetworkMath.MaxVantages, each well formed. */
+        internal static string NetworkInvalid(IList<NetworkVantageSpec> vantages, NetworkTuning tuning, bool ruled = false)
         {
-            if (vantages == null || vantages.Count == 0) return "a network needs at least one vantage";
+            if (vantages == null || (vantages.Count == 0 && !ruled)) return "a network needs at least one vantage";
             if (vantages.Count > NetworkMath.MaxVantages) return $"a network takes at most {NetworkMath.MaxVantages} vantages";
             if (!tuning.Valid) return "hold times and margin must be finite, 0 or more";
             for (int i = 0; i < vantages.Count; i++)
@@ -298,6 +305,8 @@ namespace Kerbcast
             /* The mod that made this network through the API ("" when it named none); null for a saved network or any other camera. */
             public string Owner { get; set; }
             public List<NetworkVantageSpec> NetworkSpecs => _networkSpecs;
+            /* A saved network with a rule: it is never dropped for want of a vantage, since craft may join later. */
+            public bool Ruled { get; set; }
 
             public string SiteKey => _site != null ? _site.NodeName
                 : IsNetwork ? (_networkSpecs != null && _networkSpecs.Count > 0 ? _networkSpecs[0].Key : null)
@@ -685,17 +694,28 @@ namespace Kerbcast
                 return _p._spaceCenter ? _track.LaunchedFrom : FlightGlobals.ActiveVessel?.launchedFrom;
             }
 
-            /* A network camera stands at the first of its vantages that resolves; it is dropped only when none does. */
+            /*
+             * A network camera stands at the first of its vantages that
+             * resolves; it is dropped only when none does. A ruled one with
+             * nothing to stand at is built at the home station instead, its
+             * feed blank (CommandCameraNetwork.NothingPlaceable) until a craft
+             * joins and the first pass cuts to it.
+             */
             private bool ResolveNetwork()
             {
                 float now = Time.realtimeSinceStartup;
                 _site = _network.FirstSite(now);
+                if (_site == null && Ruled && _network.AllGaveUp)
+                {
+                    _site = CommandCameraSite.ResolveHome(S.CommandCameraAltitudeOffset);
+                    if (_site != null) Debug.Log($"[Kerbcast][CMDCAM] {Label} has no member to stand at yet; it waits at {_site} with its feed blank");
+                }
                 if (_site != null)
                 {
                     RetryPending = false;
                     return true;
                 }
-                if (_network.AllGaveUp) return Drop("no vantage resolved");
+                if (_network.AllGaveUp && !Ruled) return Drop("no vantage resolved");
                 Retry(now);
                 return false;
             }

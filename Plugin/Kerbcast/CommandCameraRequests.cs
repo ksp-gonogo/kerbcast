@@ -77,6 +77,112 @@ namespace Kerbcast
         public uint UnsavedMergeOf;
     }
 
+    /*
+     * Which craft a saved network takes in beside its named vantages, each
+     * as a craft vantage for as long as it exists and matches. Every term
+     * given must match; a null term asks nothing, and a rule must give one.
+     * Debris is left out unless VesselTypes names it.
+     */
+    internal sealed class NetworkRule
+    {
+        public const int MaxVesselTypes = 32;
+        public const int MaxNameLength = 64;
+        public const string StartsWith = "startsWith", Contains = "contains", EndsWith = "endsWith";
+
+        /* KSP's VesselType names, as a rule spells them. */
+        public static readonly string[] KnownVesselTypes =
+        {
+            "Debris", "SpaceObject", "Unknown", "Probe", "Relay", "Rover", "Lander", "Ship", "Plane", "Station", "Base",
+            "EVA", "Flag", "DeployedScienceController", "DeployedSciencePart", "DroppedPart", "DeployedGroundPart",
+        };
+
+        /* Any of these vessel types. */
+        public List<string> VesselTypes;
+        /* True for craft with an antenna that can relay, false for craft with none. */
+        public bool? RelayAntenna;
+        /* With NameText, how the craft's name must hold the text: StartsWith, Contains or EndsWith. Null asks nothing of the name. */
+        public string NameMatch;
+        /* Literal text, compared without regard to case. */
+        public string NameText;
+
+        public bool HasTerms => VesselTypes != null || RelayAntenna.HasValue || NameMatch != null;
+
+        /* Null when the rule can be saved, else why not. */
+        public string Invalid()
+        {
+            if (!HasTerms) return "a rule needs at least one term";
+            if (NameMatch != null)
+            {
+                if (NameMatch != StartsWith && NameMatch != Contains && NameMatch != EndsWith)
+                    return $"name match '{NameMatch}' is not startsWith, contains or endsWith";
+                string text = NameText?.Trim() ?? "";
+                if (text.Length == 0) return "name needs some text to match";
+                if (text.Length > MaxNameLength) return $"name text takes at most {MaxNameLength} characters";
+                foreach (var c in text)
+                    if (char.IsControl(c)) return "name text must be one line";
+            }
+            if (VesselTypes == null) return null;
+            if (VesselTypes.Count == 0) return "vesselTypes needs at least one type";
+            if (VesselTypes.Count > MaxVesselTypes) return $"vesselTypes takes at most {MaxVesselTypes} types";
+            foreach (var t in VesselTypes)
+                if (Canonical(t) == null) return $"unknown vessel type '{t}'";
+            return null;
+        }
+
+        /* The type as KnownVesselTypes spells it, matched without case; null for none. */
+        public static string Canonical(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            foreach (var k in KnownVesselTypes)
+                if (string.Equals(k, name.Trim(), StringComparison.OrdinalIgnoreCase)) return k;
+            return null;
+        }
+
+        public bool Matches(string vesselType, bool hasRelayAntenna, string craftName)
+        {
+            /* Debris is taken only when asked for by type, so a name or antenna term never gathers spent stages. */
+            if (VesselTypes == null ? vesselType == "Debris" : !VesselTypes.Contains(vesselType)) return false;
+            if (RelayAntenna.HasValue && RelayAntenna.Value != hasRelayAntenna) return false;
+            return NameMatch == null || NameFits(craftName ?? "");
+        }
+
+        public bool NameFits(string craftName)
+        {
+            switch (NameMatch)
+            {
+                case StartsWith: return craftName.StartsWith(NameText, StringComparison.OrdinalIgnoreCase);
+                case EndsWith: return craftName.EndsWith(NameText, StringComparison.OrdinalIgnoreCase);
+                case Contains: return craftName.IndexOf(NameText, StringComparison.OrdinalIgnoreCase) >= 0;
+                default: return true;
+            }
+        }
+
+        /* A copy with each type spelled as KnownVesselTypes does, repeats dropped and the name text trimmed; call once Invalid() is null. */
+        public NetworkRule Cleaned()
+        {
+            var c = new NetworkRule { RelayAntenna = RelayAntenna, NameMatch = NameMatch, NameText = NameMatch != null ? NameText.Trim() : null };
+            if (VesselTypes == null) return c;
+            c.VesselTypes = new List<string>(VesselTypes.Count);
+            foreach (var t in VesselTypes)
+            {
+                string k = Canonical(t);
+                if (k != null && !c.VesselTypes.Contains(k)) c.VesselTypes.Add(k);
+            }
+            return c;
+        }
+
+        public static bool Same(NetworkRule a, NetworkRule b)
+        {
+            if (a == null || b == null) return a == b;
+            if (a.RelayAntenna != b.RelayAntenna || a.NameMatch != b.NameMatch || a.NameText != b.NameText || (a.VesselTypes == null) != (b.VesselTypes == null)) return false;
+            if (a.VesselTypes == null) return true;
+            if (a.VesselTypes.Count != b.VesselTypes.Count) return false;
+            foreach (var t in a.VesselTypes)
+                if (!b.VesselTypes.Contains(t)) return false;
+            return true;
+        }
+    }
+
     /* The codes a NetworkResult carries. */
     internal static class SavedNetworkCodes
     {
@@ -89,6 +195,7 @@ namespace Kerbcast
         public const string BadAim = "badAim";
         public const string BadName = "badName";
         public const string BadNumber = "badNumber";
+        public const string BadRule = "badRule";
         public const string Full = "full";
         public const string NotRunning = "notRunning";
         public const string WriteFailed = "writeFailed";
@@ -118,6 +225,10 @@ namespace Kerbcast
         public string NetworkId = "";
         public long BaseRevision = -1;
         public List<SavedVantage> Vantages;
+        /* Null for a network of named vantages only. */
+        public NetworkRule Rule;
+        /* The request named `rule`, null included; an edit without it keeps the stored rule. */
+        public bool RuleGiven;
         public double MinHoldUt = double.NaN, MinHoldRealSeconds = double.NaN, MarginStops = double.NaN;
         public string RefusalCode;
         public string RefusalText;
@@ -215,6 +326,18 @@ namespace Kerbcast
                             });
                         }
                     }
+                    if (o.TryGetValue("rule", out var ruleValue))
+                    {
+                        req.RuleGiven = true;
+                        string badRule = null;
+                        if (ruleValue is Dictionary<string, object> rule) req.Rule = RuleFrom(rule, out badRule);
+                        else if (ruleValue != null) badRule = "rule must be an object or null";
+                        if (badRule != null && req.RefusalCode == null)
+                        {
+                            req.RefusalCode = SavedNetworkCodes.BadRule;
+                            req.RefusalText = badRule;
+                        }
+                    }
                     return req;
                 case "deleteNetwork":
                     req.Op = CommandRequestOp.DeleteNetwork;
@@ -276,6 +399,49 @@ namespace Kerbcast
                 FramingMarginM = Num(a, "framingMarginM", 0),
                 AllowUncertain = Bool(a, "allowUncertain"),
             };
+        }
+
+        /* Null with `why` set for a term this version does not know or one of the wrong type: guessing would match more craft than asked. */
+        private static NetworkRule RuleFrom(Dictionary<string, object> r, out string why)
+        {
+            why = null;
+            var rule = new NetworkRule();
+            foreach (var kv in r)
+            {
+                switch (kv.Key)
+                {
+                    case "vesselTypes":
+                        if (kv.Value == null) break;
+                        if (!(kv.Value is List<object> list)) { why = "vesselTypes must be a list of vessel type names"; return null; }
+                        rule.VesselTypes = new List<string>(list.Count);
+                        foreach (var t in list)
+                        {
+                            if (!(t is string s)) { why = "vesselTypes must be a list of vessel type names"; return null; }
+                            rule.VesselTypes.Add(s);
+                        }
+                        break;
+                    case "relayAntenna":
+                        if (kv.Value == null) break;
+                        if (!(kv.Value is bool b)) { why = "relayAntenna must be true or false"; return null; }
+                        rule.RelayAntenna = b;
+                        break;
+                    case "name":
+                        if (kv.Value == null) break;
+                        if (!(kv.Value is Dictionary<string, object> name)) { why = "name must be an object with match and text"; return null; }
+                        foreach (var nk in name)
+                        {
+                            if (nk.Key == "match" && nk.Value is string m) rule.NameMatch = m;
+                            else if (nk.Key == "text" && nk.Value is string t) rule.NameText = t;
+                            else { why = $"name.{nk.Key} is not known or not text"; return null; }
+                        }
+                        if (rule.NameMatch == null) { why = "name needs a match: startsWith, contains or endsWith"; return null; }
+                        break;
+                    default:
+                        why = $"rule term '{kv.Key}' is not known";
+                        return null;
+                }
+            }
+            return rule;
         }
 
         /* A numeric array; null when absent or holding anything else. */

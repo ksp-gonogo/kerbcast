@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::anchors::AnchorSet;
 use crate::protocol::{
     CommandAim, CommandAimKind, CommandVantage, CommandVantageKind, CreateCommandCameraPayload,
-    DeleteNetworkPayload, DestroyCommandCameraPayload, NetworkOptionsSpec, SaveNetworkPayload,
-    SetCommandAimPayload,
+    DeleteNetworkPayload, DestroyCommandCameraPayload, NetworkOptionsSpec, NetworkRule,
+    SaveNetworkPayload, SetCommandAimPayload,
 };
 
 pub const COMMANDS_FILE: &str = "global.commands.json";
@@ -46,6 +46,11 @@ pub const MAX_NETWORK_VANTAGES: usize = 64;
 /// Longest vantage label, as the plugin's `NetworkMath.MaxLabelLength`.
 const MAX_NETWORK_LABEL_LEN: usize = 64;
 const MAX_NETWORK_ID_LEN: usize = 64;
+/// Most vessel types one rule names, as the plugin's `NetworkRule.MaxVesselTypes`.
+const MAX_RULE_VESSEL_TYPES: usize = 32;
+const MAX_RULE_VESSEL_TYPE_LEN: usize = 64;
+/// Longest craft name pattern, as the plugin's `NetworkRule.MaxNameLength`.
+const MAX_RULE_NAME_LEN: usize = 64;
 
 /// One request as the plugin reads it: `{"id": n, "op": "...", ...payload}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -307,6 +312,45 @@ fn validate_network_id(id: &str) -> Result<(), NetworkRefusal> {
     Ok(())
 }
 
+/// Shape only: whether each name is one of KSP's vessel types is the game's
+/// call. A term this sidecar does not know never arrives here, so a rule
+/// left with none is refused rather than matching every craft.
+fn validate_rule(r: &NetworkRule) -> Result<(), NetworkRefusal> {
+    if r.vessel_types.is_none() && r.relay_antenna.is_none() && r.name.is_none() {
+        return Err(("badRule", "a rule needs at least one term".into()));
+    }
+    if let Some(types) = &r.vessel_types {
+        if types.is_empty() || types.len() > MAX_RULE_VESSEL_TYPES {
+            return Err((
+                "badRule",
+                format!("vesselTypes takes 1 to {MAX_RULE_VESSEL_TYPES} vessel types"),
+            ));
+        }
+        if types
+            .iter()
+            .any(|t| t.trim().is_empty() || t.chars().count() > MAX_RULE_VESSEL_TYPE_LEN)
+        {
+            return Err((
+                "badRule",
+                format!("each vessel type must be 1 to {MAX_RULE_VESSEL_TYPE_LEN} characters"),
+            ));
+        }
+    }
+    if let Some(name) = &r.name {
+        let text = name.text.trim();
+        if text.is_empty()
+            || text.chars().count() > MAX_RULE_NAME_LEN
+            || text.chars().any(char::is_control)
+        {
+            return Err((
+                "badRule",
+                format!("name text must be one line of 1 to {MAX_RULE_NAME_LEN} characters"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_options(o: &NetworkOptionsSpec) -> Result<(), NetworkRefusal> {
     let ok = |x: Option<f64>| x.is_none_or(|v| v.is_finite() && v >= 0.0);
     if ok(o.min_hold_ut) && ok(o.min_hold_real_seconds) && ok(o.margin_stops) {
@@ -335,8 +379,17 @@ pub fn validate_save_network(p: &SaveNetworkPayload) -> Result<(), NetworkRefusa
             format!("name must be at most {MAX_NETWORK_NAME_LEN} characters"),
         ));
     }
-    if p.vantages.is_empty() {
-        return Err(("noVantages", "a network needs at least one vantage".into()));
+    /* A rule may stand alone. An edit that leaves `rule` out keeps the stored one, which only the game knows. */
+    let rule_may_stand = match &p.rule {
+        Some(Some(_)) => true,
+        Some(None) => false,
+        None => p.network_id.is_some(),
+    };
+    if p.vantages.is_empty() && !rule_may_stand {
+        return Err((
+            "noVantages",
+            "a network needs at least one vantage or a rule".into(),
+        ));
     }
     if p.vantages.len() > MAX_NETWORK_VANTAGES {
         return Err((
@@ -365,6 +418,9 @@ pub fn validate_save_network(p: &SaveNetworkPayload) -> Result<(), NetworkRefusa
     if let Some(o) = &p.options {
         validate_options(o)?;
     }
+    if let Some(Some(r)) = &p.rule {
+        validate_rule(r)?;
+    }
     Ok(())
 }
 
@@ -376,6 +432,7 @@ pub fn validate_delete_network(p: &DeleteNetworkPayload) -> Result<(), NetworkRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{NetworkNameMatch, NetworkNameRule};
 
     fn surface(lat: f64) -> CommandVantage {
         CommandVantage {
@@ -717,6 +774,7 @@ mod tests {
             name: Some("Polar net".into()),
             watch: None,
             vantages,
+            rule: None,
             options: None,
         }
     }
@@ -793,5 +851,145 @@ mod tests {
         assert_eq!(r[0]["vantages"][0]["fallback"], false);
         assert_eq!(r[1]["op"], "deleteNetwork");
         assert_eq!(r[1]["token"], "t2");
+        assert!(r[0].get("rule").is_none());
+    }
+
+    #[test]
+    fn save_network_rule_shape() {
+        let rule = |vessel_types: Option<Vec<&str>>, relay_antenna: Option<bool>| {
+            let mut p = save(vec![station("KSC")]);
+            p.rule = Some(Some(NetworkRule {
+                vessel_types: vessel_types.map(|v| v.into_iter().map(String::from).collect()),
+                relay_antenna,
+                name: None,
+            }));
+            p
+        };
+        assert!(validate_save_network(&rule(Some(vec!["Relay"]), None)).is_ok());
+        assert!(validate_save_network(&rule(None, Some(false))).is_ok());
+        assert_eq!(
+            validate_save_network(&rule(None, None)).unwrap_err().0,
+            "badRule"
+        );
+        assert_eq!(
+            validate_save_network(&rule(Some(vec![]), Some(true)))
+                .unwrap_err()
+                .0,
+            "badRule"
+        );
+        assert_eq!(
+            validate_save_network(&rule(Some(vec![" "]), None))
+                .unwrap_err()
+                .0,
+            "badRule"
+        );
+        let many = vec!["Relay"; MAX_RULE_VESSEL_TYPES + 1];
+        assert_eq!(
+            validate_save_network(&rule(Some(many), None))
+                .unwrap_err()
+                .0,
+            "badRule"
+        );
+        let mut alone = rule(None, Some(true));
+        alone.vantages.clear();
+        assert!(
+            validate_save_network(&alone).is_ok(),
+            "a rule may stand alone"
+        );
+        let named = |name: &str| {
+            let mut p = rule(None, None);
+            if let Some(Some(r)) = &mut p.rule {
+                r.name = Some(NetworkNameRule {
+                    match_kind: NetworkNameMatch::StartsWith,
+                    text: name.into(),
+                });
+            }
+            p
+        };
+        assert!(validate_save_network(&named("Relay")).is_ok());
+        for bad in ["  ", "a\nb", &"x".repeat(MAX_RULE_NAME_LEN + 1)] {
+            assert_eq!(validate_save_network(&named(bad)).unwrap_err().0, "badRule");
+        }
+
+        let mut bare = save(vec![]);
+        assert_eq!(
+            validate_save_network(&bare).unwrap_err().0,
+            "noVantages",
+            "a new network needs a vantage or a rule"
+        );
+        bare.rule = Some(None);
+        bare.network_id = Some("n1".into());
+        assert_eq!(
+            validate_save_network(&bare).unwrap_err().0,
+            "noVantages",
+            "an edit that removes the rule needs a vantage"
+        );
+        bare.rule = None;
+        assert!(
+            validate_save_network(&bare).is_ok(),
+            "an edit that keeps the stored rule is the game's to judge"
+        );
+    }
+
+    /// A missing `rule` and a `rule` of null reach the plugin apart: the
+    /// first keeps an edited network's rule, the second removes it.
+    #[test]
+    fn network_rule_absent_and_null_stay_apart() {
+        let parse = |rule: &str| {
+            let msg: crate::protocol::ClientMessage = serde_json::from_str(&format!(
+                r#"{{"type":"save-network","content":{{"token":"t","networkId":"n1","vantages":[{{"vantage":{{"kind":"station","station":"KSC"}}}}]{rule}}}}}"#
+            ))
+            .unwrap();
+            let crate::protocol::ClientMessage::SaveNetwork(p) = msg else {
+                panic!("not a save");
+            };
+            let mut q = CommandQueue::default();
+            q.seed(None);
+            q.push(CommandOp::SaveNetwork(p.clone()));
+            let json: serde_json::Value = serde_json::from_str(&q.to_json().unwrap()).unwrap();
+            (p.rule, json["requests"][0].clone())
+        };
+        let (rule, req) = parse("");
+        assert_eq!(rule, None);
+        assert!(req.get("rule").is_none());
+        let (rule, req) = parse(r#","rule":null"#);
+        assert_eq!(rule, Some(None));
+        assert!(req.get("rule").is_some_and(serde_json::Value::is_null));
+        let (rule, req) = parse(r#","rule":{"name":{"match":"endsWith","text":"Sat"}}"#);
+        let name = rule.flatten().and_then(|r| r.name).unwrap();
+        assert_eq!(name.match_kind, NetworkNameMatch::EndsWith);
+        assert_eq!(req["rule"]["name"]["match"], "endsWith");
+        assert_eq!(req["rule"]["name"]["text"], "Sat");
+    }
+
+    /// A rule reaches the plugin as the client sent it, and a term this
+    /// sidecar does not know is dropped on the way, so the rule is refused
+    /// rather than read as matching every craft.
+    #[test]
+    fn network_rule_flattens_into_the_file() {
+        let msg: crate::protocol::ClientMessage = serde_json::from_str(
+            r#"{"type":"save-network","content":{"token":"t","vantages":[{"vantage":{"kind":"station","station":"KSC"}}],"rule":{"vesselTypes":["Relay"],"relayAntenna":true}}}"#,
+        )
+        .unwrap();
+        let crate::protocol::ClientMessage::SaveNetwork(p) = msg else {
+            panic!("not a save");
+        };
+        assert!(validate_save_network(&p).is_ok());
+        let mut q = CommandQueue::default();
+        q.seed(None);
+        q.push(CommandOp::SaveNetwork(p));
+        let json: serde_json::Value = serde_json::from_str(&q.to_json().unwrap()).unwrap();
+        let rule = &json["requests"][0]["rule"];
+        assert_eq!(rule["vesselTypes"][0], "Relay");
+        assert_eq!(rule["relayAntenna"], true);
+
+        let msg: crate::protocol::ClientMessage = serde_json::from_str(
+            r#"{"type":"save-network","content":{"token":"t","vantages":[{"vantage":{"kind":"station","station":"KSC"}}],"rule":{"bodies":["Mun"]}}}"#,
+        )
+        .unwrap();
+        let crate::protocol::ClientMessage::SaveNetwork(p) = msg else {
+            panic!("not a save");
+        };
+        assert_eq!(validate_save_network(&p).unwrap_err().0, "badRule");
     }
 }
