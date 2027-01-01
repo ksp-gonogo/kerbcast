@@ -239,6 +239,19 @@ namespace Kerbcast
             };
         }
 
+        /* How far from the nozzle any corner of its puffs can reach, seen from any side. */
+        public double ReachM()
+        {
+            double reach = 0;
+            for (int i = 0; i < Puffs; i++)
+            {
+                var puff = PuffAt(i);
+                double r = Math.Abs(puff.Along) + puff.HalfLength + 2 * puff.Radius;
+                if (r > reach) reach = r;
+            }
+            return reach;
+        }
+
         /*
          * How a puff looks from a line of sight at an angle of sine `sin` to
          * the axis: its half length across the view, and what its light is

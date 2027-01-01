@@ -1672,6 +1672,10 @@ namespace Kerbcast
         /* Depth range the craft occupies, centred on its CoM. */
         public static double ClipSpan(double craftRadius) => 2.0 * craftRadius + ClipSlackMeters;
 
+        /* What the clip planes keep round a drawn craft: its model, or its engines' plumes where they reach further. */
+        public static double ClipRadius(double modelRadius, double plumeReach) =>
+            Finite(plumeReach) && plumeReach > modelRadius ? plumeReach : modelRadius;
+
         /* Clip planes for one tick.
 
            KSP on OpenGL/Metal splits the local scene between Camera 00 (near,

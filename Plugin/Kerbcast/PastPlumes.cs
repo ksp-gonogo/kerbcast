@@ -27,7 +27,11 @@ namespace Kerbcast
      *
      * Begin, Add for each stand-in placed, End, and Hide once the picture is
      * drawn. The meshes and materials are shared by every camera, made for
-     * the first engine that needs them and gone with the scene.
+     * the first engine that needs them and gone with the scene. A camera
+     * whose lens is not Unity's origin gives it to Begin, and the sheets are
+     * placed there. One that draws them only around its own renders hides
+     * them after End and shows them again with Reveal, which holds only
+     * until the next picture begins.
      */
     internal static class PastPlumes
     {
@@ -120,6 +124,12 @@ namespace Kerbcast
         private static SmokeSample[] s_samples = new SmokeSample[MaxSamples + 2];
         private static SmokeRun[] s_runs = new SmokeRun[64];
         private static float s_tanHalfFov = 1f;
+        /* The lens the picture is drawn from, in Unity's world, and what Reveal shows it for. */
+        private static Vector3 s_eye;
+        private static object s_owner;
+        /* What this picture drew spans, round the lens: nothing until s_reachFrom. */
+        private static Vector3 s_reachMin, s_reachMax;
+        private static bool s_reachFrom;
         private static long s_smokeTicks;
         private static int s_smokeFrames, s_smokeMost;
         private static double s_smokeSumMs, s_smokeMaxMs;
@@ -129,10 +139,15 @@ namespace Kerbcast
         private static double s_smokeNearM = double.PositiveInfinity, s_smokeFarM, s_smokeScreen, s_smokeAlpha, s_smokeDropM;
 
         /* `view`, when known, caps a smoke particle's share of the picture as the game does. */
-        public static void Begin(Camera view = null)
+        public static void Begin(Camera view = null, Vector3 eye = default, object owner = null)
         {
             s_plumes = 0;
+            s_eye = eye;
+            s_owner = owner;
+            s_reachFrom = false;
             if (s_sheet != null) s_sheet.Clear();
+            for (int i = 0; i < s_smokeSheets.Count; i++)
+                if (s_smokeSheets[i] != null) s_smokeSheets[i].Clear();
             s_puffs.Clear();
             s_smokeTicks = 0;
             if (view != null) s_tanHalfFov = Mathf.Tan(0.5f * view.fieldOfView * Mathf.Deg2Rad);
@@ -172,9 +187,41 @@ namespace Kerbcast
         /* Shows what was added on `layer`. */
         public static void End(int layer)
         {
-            if (s_plumes > 0 && s_sheet != null) s_sheet.Show(layer);
+            if (s_plumes > 0 && s_sheet != null) s_sheet.Show(layer, s_eye);
             if (s_puffs.Count > 0) ShowSmoke(layer);
             NoteSmokeCost();
+        }
+
+        /* Shows on `layer` again what End showed, while the picture that `owner` began is still the last one; false when it is not. */
+        public static bool Reveal(object owner, int layer)
+        {
+            if (owner == null || !ReferenceEquals(owner, s_owner)) return false;
+            if (s_plumes > 0 && s_sheet != null) s_sheet.Reveal(layer);
+            for (int i = 0; i < s_smokeSheets.Count; i++)
+                if (s_smokeSheets[i] != null) s_smokeSheets[i].Reveal(layer);
+            return true;
+        }
+
+        /* How far from `centre`, round the lens, anything the picture drew can reach; 0 for nothing drawn. */
+        public static float ReachFrom(Vector3 centre)
+        {
+            if (!s_reachFrom) return 0f;
+            var far = Vector3.Max(s_reachMax - centre, centre - s_reachMin);
+            return far.magnitude;
+        }
+
+        private static void Grow(Vector3 at, float radius)
+        {
+            var r = new Vector3(radius, radius, radius);
+            if (!s_reachFrom)
+            {
+                s_reachMin = at - r;
+                s_reachMax = at + r;
+                s_reachFrom = true;
+                return;
+            }
+            s_reachMin = Vector3.Min(s_reachMin, at - r);
+            s_reachMax = Vector3.Max(s_reachMax, at + r);
         }
 
         public static void Hide()
@@ -563,10 +610,11 @@ namespace Kerbcast
             for (int i = 0; i < s_scratch.Count; i++)
             {
                 var p = s_scratch[i];
-                var at = root.TransformPoint((float)p.At.X, (float)p.At.Y, (float)p.At.Z);
+                var at = root.TransformPoint((float)p.At.X, (float)p.At.Y, (float)p.At.Z) - s_eye;
                 float far = at.magnitude;
                 if (!(far > 1e-3f)) continue;
                 float size = Mathf.Min((float)p.Size * scale, most * far);
+                Grow(at, 0.5f * size);
                 s_smokeNearM = Math.Min(s_smokeNearM, far);
                 s_smokeFarM = Math.Max(s_smokeFarM, far);
                 s_smokeScreen += size / (2f * far * s_tanHalfFov);
@@ -598,7 +646,7 @@ namespace Kerbcast
                 if (sheet != null) sheet.Add(p.At, p.Far, p.Size, p.Angle, p.Colour, p.Up);
             }
             for (int i = 0; i < s_smokeSheets.Count; i++)
-                if (s_smokeSheets[i] != null) s_smokeSheets[i].Show(layer);
+                if (s_smokeSheets[i] != null) s_smokeSheets[i].Show(layer, s_eye);
         }
 
         /* What the smoke cost each picture that drew any, logged every CostLogS while it does. */
@@ -643,7 +691,9 @@ namespace Kerbcast
                     s_noShader = true;
                     return;
                 }
-                s_sheet.Add(shape, place.position, place.forward, scale);
+                var nozzle = place.position - s_eye;
+                s_sheet.Add(shape, nozzle, place.forward, scale);
+                Grow(nozzle, (float)shape.ReachM() * scale);
                 s_plumes++;
             }
         }
@@ -769,7 +819,7 @@ namespace Kerbcast
             _triangles.Add(b + 2); _triangles.Add(b + 3); _triangles.Add(b + 1);
         }
 
-        public void Show(int layer)
+        public void Show(int layer, Vector3 at)
         {
             _mesh.Clear();
             _mesh.SetVertices(_vertices);
@@ -777,6 +827,12 @@ namespace Kerbcast
             _mesh.SetColors(_colors);
             _mesh.SetTriangles(_triangles, 0, false);
             _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 1e9f);
+            transform.position = at;
+            Reveal(layer);
+        }
+
+        public void Reveal(int layer)
+        {
             gameObject.layer = layer;
             _renderer.enabled = true;
         }
@@ -887,7 +943,7 @@ namespace Kerbcast
             _triangles.Add(b + 2); _triangles.Add(b + 3); _triangles.Add(b + 1);
         }
 
-        public void Show(int layer)
+        public void Show(int layer, Vector3 at)
         {
             if (_vertices.Count == 0)
             {
@@ -902,6 +958,14 @@ namespace Kerbcast
             _mesh.SetTriangles(_triangles, 0, false);
             /* Its true extent, so that Unity sorts it among the other see-through things by where its particles are. */
             _mesh.bounds = new Bounds(0.5f * (_min + _max), _max - _min);
+            transform.position = at;
+            Reveal(layer);
+        }
+
+        /* Shows what the last Show built, if anything. */
+        public void Reveal(int layer)
+        {
+            if (_vertices.Count == 0) return;
             gameObject.layer = layer;
             _renderer.enabled = true;
         }

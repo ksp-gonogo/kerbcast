@@ -551,5 +551,31 @@ for (int i = 0; i < Rounds; i++) { smSink.Clear(); SmokeTrail.Build(smSwivel, sm
 smWatch.Stop();
 Console.WriteLine($"     smoke of two engines: {smSink.Count} particles from {smNCost} samples in {smWatch.Elapsed.TotalMilliseconds * 1000 / Rounds:F0} us on this machine");
 
+/* How far a plume reaches from its nozzle, which a command camera's clip planes keep round its stand-in. */
+bool Covers(PlumeShape shape)
+{
+    double reach = shape.ReachM();
+    for (int i = 0; i < PlumeShape.Puffs; i++)
+    {
+        var puff = shape.PuffAt(i);
+        PlumeShape.Seen(puff, 1, shape.EndOn, out double sideHalf, out _);
+        PlumeShape.Seen(puff, 0, shape.EndOn, out double endHalf, out _);
+        double corner = Math.Sqrt(Math.Max(sideHalf, endHalf) * Math.Max(sideHalf, endHalf) + puff.Radius * puff.Radius);
+        if (Math.Abs(puff.Along) + corner > reach + 1e-9) return false;
+    }
+    return true;
+}
+var reachFull = At(mainsail, 1, 0);
+var reachLow = At(mainsail, 0.2, 0);
+Check(Covers(reachFull) && Covers(reachLow) && Covers(At(swivel, 1, 1)) && Covers(At(terrier, 0.5, 0)),
+    "reach: every corner of every puff lies within it, seen from any side");
+Check(reachFull.ReachM() >= reachFull.LengthM, "reach: at least the plume's own length");
+Check(reachFull.ReachM() > reachLow.ReachM(), "reach: a full throttle flame reaches further than a low one");
+Check(reachFull.ReachM() < 3 * reachFull.LengthM, "reach: not far past the flame's own length");
+Check(CommandCameraMath.ClipRadius(12, 0) == 12, "clip radius: a craft with no plume keeps its model's");
+Check(CommandCameraMath.ClipRadius(12, 40) == 40, "clip radius: a flame longer than the craft is kept");
+Check(CommandCameraMath.ClipRadius(12, 5) == 12, "clip radius: a short flame changes nothing");
+Check(CommandCameraMath.ClipRadius(12, double.NaN) == 12, "clip radius: no reach known keeps the model's");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

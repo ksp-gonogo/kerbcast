@@ -59,6 +59,9 @@ namespace Kerbcast
         private int _shadeCameraMask;
         private Light _shadeSun;
         private int _shadeSunMask;
+        /* PastPlumes holds this model's plumes for the frame, shown around each of its renders. */
+        internal bool Plumes { get; set; }
+        private bool _plumesShown;
 
         public uint PersistentId { get; }
         /* The history's parts it shows; null when built from the save. */
@@ -719,6 +722,7 @@ namespace Kerbcast
          * shade the model is moved to ShadeLayer, which the camera is made to
          * draw and the Sun's light is made to leave out, so the scene's ambient
          * light and the craft's own lamps light it as they would the craft.
+         * Its engines' plumes are shown with it.
          */
         internal void BeginRender(Camera cam, bool subpixelPass)
         {
@@ -739,11 +743,18 @@ namespace Kerbcast
                 }
             }
             SetVisible(true, subpixelPass);
+            if (shown && Plumes && cam != null)
+            {
+                int layer = _shadeCamera != null ? ShadeLayer : CommandCameraMarker.PickLayer(cam.cullingMask);
+                _plumesShown = layer >= 0 && PastPlumes.Reveal(this, layer);
+            }
         }
 
         internal void EndRender(bool subpixelPass)
         {
             SetVisible(false, subpixelPass);
+            if (_plumesShown) PastPlumes.Hide();
+            _plumesShown = false;
             if (_shadeCamera == null) return;
             _shadeCamera.cullingMask = _shadeCameraMask;
             _shadeCamera = null;
@@ -800,7 +811,7 @@ namespace Kerbcast
         public void Dispose()
         {
             /* The camera's mask and the Sun's are shared: a model gone mid-render still hands them back. */
-            if (_shadeCamera != null) EndRender(SubpixelMode);
+            if (_shadeCamera != null || _plumesShown) EndRender(SubpixelMode);
             foreach (var h in _hooks) if (h != null) UnityEngine.Object.Destroy(h);
             _hooks.Clear();
             for (int i = 0; i < _poses.Count; i++) if (_poses[i].Fairs) _poses[i].DropPanels();
