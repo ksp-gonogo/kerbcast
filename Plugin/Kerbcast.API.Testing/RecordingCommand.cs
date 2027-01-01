@@ -646,7 +646,7 @@ namespace Kerbcast.Api.Testing
             kc.Record($"DrawableAt {flightId} {ut}");
             if (double.IsNaN(ut) || !TakesShownTime(flightId, out _)) return UndrawnReason.Unknown;
             var view = kc.Cameras.Peek(flightId);
-            if (view.Kind == CameraKind.Part && ut > view.PartEndUt) return UndrawnReason.PartAbsent;
+            if (view != null && view.Kind == CameraKind.Part && ut > view.PartEndUt) return UndrawnReason.PartAbsent;
             if (LightSpeed == null) return UndrawnReason.NoLightSpeed;
             return DrawableJudge?.Invoke(flightId, ut) ?? UndrawnReason.None;
         }
@@ -667,7 +667,10 @@ namespace Kerbcast.Api.Testing
         bool TakesShownTime(uint flightId, out ShownTimeResult refusal)
         {
             refusal = ShownTimeResult.Ok;
-            if (feeds.Exists(f => f.FlightId == flightId)) refusal = ShownTimeResult.NotSupported;
+            if (feeds.Exists(f => f.FlightId == flightId))
+            {
+                if (!kc.Supports(ApiFeature.CommandShownTime)) refusal = ShownTimeResult.NotSupported;
+            }
             else
             {
                 var view = kc.Cameras.Peek(flightId);

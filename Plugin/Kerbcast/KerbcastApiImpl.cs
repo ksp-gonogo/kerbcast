@@ -615,9 +615,12 @@ namespace Kerbcast
                 bool present = ut >= Planetarium.GetUniversalTime() - ShownTimes.PresentS;
                 return present && !kerbal.IsKept ? UndrawnReason.None : kerbal.DrawableAt(ut, past: !present);
             }
-            if (!IsPartCamera(Find(flightId), out var camera)) return UndrawnReason.Unknown;
-            if (ut > camera.PartEndUt) return UndrawnReason.PartAbsent;
+            var found = Find(flightId);
             double now = Planetarium.GetUniversalTime();
+            if (found != null && found.Rig is CommandCameraRig rig)
+                return ut >= now - ShownTimes.PresentS ? UndrawnReason.None : rig.DrawableAt(ut, now);
+            if (!IsPartCamera(found, out var camera)) return UndrawnReason.Unknown;
+            if (ut > camera.PartEndUt) return UndrawnReason.PartAbsent;
             return ut >= now - ShownTimes.PresentS ? UndrawnReason.None : camera.DrawableAt(ut, now);
         }
 

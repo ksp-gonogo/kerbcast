@@ -242,5 +242,27 @@ VantageInput Seeing(double rangeM, double elevationDeg, double sunElevationDeg, 
         && line.Contains("fromScore=-1.23") && line.Contains("toScore=-2.50") && line.Contains("UT=1234.50"), "one line names from, to, why and the scores");
 }
 
+// An earlier instant the camera shows.
+{
+    var t = NetworkTuning.Default;
+    var ok = new[] { VantageState.Ok, VantageState.Ok };
+    var sw = new NetworkSwitch();
+    sw.CutTo(0, 1000, 500);
+    /* At 900, vantage 0 stood behind the ground and 1 had the best view. */
+    var then = new[] { VantageState.BelowHorizon, VantageState.Ok };
+    var fresh = new NetworkSwitch();
+    var p = fresh.Decide(then, new[] { 0.0, -1.0 }, 2, -1, false, null, 900, 501, t);
+    Check(p.Cuts && p.Index == 1 && p.Reason == CutReason.Start, "a jump to an earlier instant picks afresh the vantage with the best view then");
+    p = fresh.Decide(ok, new[] { -1.0, -2.0 }, 2, -1, false, null, 900, 501, t);
+    Check(p.Index == 0 && p.Reason == CutReason.Start, "from every vantage that could see then, by its score then, not where the camera stands now");
+    fresh.CutTo(1, 900, 501);
+    p = fresh.Decide(ok, new[] { 0.0, -1.0 }, 2, -1, false, null, 905, 502, t);
+    Check(!p.Cuts, "as the instant runs on the normal hold applies");
+    p = fresh.Decide(then, new[] { 0.0, -3.0 }, 2, -1, false, null, 906, 503, t);
+    Check(!p.Cuts, "and the current one stays while it could see then");
+    p = sw.Decide(then, new[] { 0.0, -1.0 }, 2, -1, false, null, 900, 501, t);
+    Check(p.Index == 1 && p.Reason == CutReason.Lost, "a vantage that could not see then is left at once, held or not");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

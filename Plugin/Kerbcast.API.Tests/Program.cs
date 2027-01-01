@@ -35,7 +35,7 @@ var guidB = Guid.NewGuid();
 
 // Entry point with nothing installed.
 Check(KerbcastApi.Instance == null, "Instance is null without Kerbcast");
-Check(KerbcastApi.ApiMinor == 7, "ApiMinor is 7 for API 1.7");
+Check(KerbcastApi.ApiMinor == 8, "ApiMinor is 8 for API 1.8");
 Check(KerbcastApi.Supports(ApiFeature.CameraControl) && KerbcastApi.Supports(ApiFeature.CraftIdentity)
     && KerbcastApi.Supports(ApiFeature.Throttle) && KerbcastApi.Supports(ApiFeature.CommandFeeds)
     && KerbcastApi.Supports(ApiFeature.LightSpeed) && KerbcastApi.Supports(ApiFeature.CommandLock)
@@ -48,6 +48,7 @@ Check(KerbcastApi.Supports(ApiFeature.LineOfSight) && (int)ApiFeature.LineOfSigh
 Check(KerbcastApi.Supports(ApiFeature.ShownTime) && (int)ApiFeature.ShownTime == 13, "shipped: shown time, from API 1.6");
 Check(KerbcastApi.Supports(ApiFeature.CrewStill) && (int)ApiFeature.CrewStill == 14, "shipped: crew stills, from API 1.6");
 Check(KerbcastApi.Supports(ApiFeature.ChosenCraft) && (int)ApiFeature.ChosenCraft == 15, "shipped: the craft an aim names, from API 1.7");
+Check(KerbcastApi.Supports(ApiFeature.CommandShownTime) && (int)ApiFeature.CommandShownTime == 16, "shipped: shown time on command feeds, from API 1.8");
 Check(KerbcastApi.Supports(ApiFeature.VantageResolution) && (int)ApiFeature.VantageResolution == 12, "shipped: vantage resolution, from API 1.5");
 Check(!KerbcastApi.Supports((ApiFeature)999), "an unknown feature is unsupported");
 {
@@ -669,7 +670,6 @@ Check(strangerLost.VesselId == stranger && ledger.TryGet(9, out lg) && lg == str
     clock.ShownUt = 1;
     Check(kc.Command.ShownTimes[7].ShownUt == 900, "as a copy the caller cannot change afterwards");
     Check(cmd.SetShownTime(9, clock, "modA") == ShownTimeResult.UnknownCamera, "an id with no camera now is UnknownCamera");
-    Check(cmd.SetShownTime(500, null, "modA") == ShownTimeResult.NotSupported, "command feeds take none, not even null");
     foreach (var bad in new[]
     {
         new ShownTime { AtUt = double.NaN }, new ShownTime { ShownUt = double.PositiveInfinity }, new ShownTime { Rate = -1 },
@@ -687,8 +687,16 @@ Check(strangerLost.VesselId == stranger && ledger.TryGet(9, out lg) && lg == str
     Check(cmd.DrawableAt(7, 900) == UndrawnReason.None && kc.Command.Heartbeats == beats, "DrawableAt reads None by default and is no heartbeat");
     kc.Command.DrawableJudge = (id, ut) => ut < 500 ? UndrawnReason.NoRecord : UndrawnReason.None;
     Check(cmd.DrawableAt(7, 400) == UndrawnReason.NoRecord && cmd.DrawableAt(7, 600) == UndrawnReason.None, "a test decides what can be drawn");
-    Check(cmd.DrawableAt(9, 600) == UndrawnReason.Unknown && cmd.DrawableAt(500, 600) == UndrawnReason.Unknown && cmd.DrawableAt(7, double.NaN) == UndrawnReason.Unknown,
-        "an unknown camera, a command feed and a NaN time read Unknown");
+    Check(cmd.DrawableAt(9, 600) == UndrawnReason.Unknown && cmd.DrawableAt(7, double.NaN) == UndrawnReason.Unknown,
+        "an unknown camera and a NaN time read Unknown");
+    kc.Command.DrawableJudge = null;
+    Check(cmd.SetShownTime(500, new ShownTime { AtUt = 1000, ShownUt = 900 }, "modA") == ShownTimeResult.Ok && kc.Command.ShownTimes[500].ShownUt == 900,
+        "a command feed takes a clock too");
+    Check(cmd.DrawableAt(500, 900) == UndrawnReason.None, "and reads as drawable");
+    kc.SetSupported(f => f != ApiFeature.CommandShownTime);
+    Check(cmd.SetShownTime(500, null, "modA") == ShownTimeResult.NotSupported && cmd.DrawableAt(500, 600) == UndrawnReason.Unknown,
+        "without the feature command feeds take none, not even null, and read Unknown");
+    kc.SetSupported(null);
 
     Check(cmd.KeepHistory(60, "modA") && kc.Command.KeptHistoryS == 60 && kc.Command.KeptHistoryOwner == "modA", "the holder keeps history");
     Check(!cmd.KeepHistory(double.NaN, "modA") && !cmd.KeepHistory(double.PositiveInfinity, "modA") && !cmd.KeepHistory(-1, "modA")

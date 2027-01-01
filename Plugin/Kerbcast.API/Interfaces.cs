@@ -345,6 +345,14 @@ namespace Kerbcast.Api
          * <see cref="KeepHistory"/> a kerbal camera stays listed and served after its kerbal leaves the scene, goes out
          * or dies, for KeepHistory's seconds and through scene changes; given no instant it then shows what the record
          * says of the present. A clock that reaches the present shows the live portrait again.
+         *
+         * A command feed, camera networks included, takes a clock too where <see cref="ApiFeature.CommandShownTime"/> is
+         * supported. It then aims, zooms and chooses its vantage as it would have at that instant: a network's vantage is
+         * chosen afresh for the instant by the usual rule, a vantage on a craft stands where the record has the craft, and
+         * under a world model the aim reads the snapshot the feeds read at that instant. The view eases from one instant
+         * to the next as it does in the present, and starts afresh, as on a cut, after a restart or a jump in the instant.
+         * Frames carry the instant and the site they were seen from; they carry no anchors, whose places are the
+         * present's. An instant whose world model or lens was not kept is black with <see cref="UndrawnReason.NoRecord"/>.
          * </summary>
          */
         ShownTimeResult SetShownTime(uint flightId, ShownTime shown, string owner);
@@ -366,6 +374,10 @@ namespace Kerbcast.Api
          * <see cref="UndrawnReason.NoLightSpeed"/>. The answer holds for now only: NoStill turns to None once a portrait
          * taken at or before that instant is kept, so for a past instant it rarely does, and a later instant can give
          * another reason.
+         * For a command feed, where <see cref="ApiFeature.CommandShownTime"/> is supported: None for the present and for
+         * an instant it could show, otherwise <see cref="UndrawnReason.NoLightSpeed"/> or
+         * <see cref="UndrawnReason.NoRecord"/>, when the light history, the world model as it was read then, or the place
+         * of the craft its lens rides does not reach that instant. A network answers for the vantage it stands at now.
          * </summary>
          */
         UndrawnReason DrawableAt(uint flightId, double ut);

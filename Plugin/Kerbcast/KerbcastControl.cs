@@ -337,7 +337,7 @@ namespace Kerbcast
             if (cams != null)
                 for (int i = 0; i < cams.Count; i++)
                     if (cams[i].FlightId == flightId)
-                        return cams[i] is KerbcastCamera c && c.Rig == null ? ShownCamera.Part
+                        return cams[i] is KerbcastCamera c ? c.Rig == null ? ShownCamera.Part : ShownCamera.Command
                             : cams[i] is KerbalFaceCamera ? ShownCamera.Kerbal : ShownCamera.Other;
             return ShownCamera.None;
         }

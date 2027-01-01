@@ -96,6 +96,9 @@ namespace Kerbcast
         /* The thread the store captured this snapshot on, the only one that may fill its path cache. */
         public int ReaderThread = -1;
 
+        /* Held by the store's views of earlier instants, so never refilled: it goes to the GC once they let it go. Main thread. */
+        public bool Kept;
+
         public IReadOnlyDictionary<string, string> Bindings => _bindings;
         public int ScopeCount => _scopeStart.Count;
         public int RecordCount => _count;

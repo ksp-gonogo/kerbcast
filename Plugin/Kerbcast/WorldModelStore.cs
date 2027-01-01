@@ -87,6 +87,26 @@ namespace Kerbcast
         private readonly HashSet<string> _clashes = new HashSet<string>(StringComparer.Ordinal);
         private double _lastUt = double.NaN;
 
+        /* A view feeds read from FromUt until the next one's. */
+        private struct PastView
+        {
+            public double FromUt;
+            public WorldModelView View;
+        }
+
+        /* Main thread: every view captured within KeepS of the last capture, oldest first, the one in force at its start included. */
+        private readonly List<PastView> _past = new List<PastView>();
+
+        /* Game seconds the views feeds read are kept for, so a camera showing an earlier instant reads what was known then; null or 0 keeps none. */
+        public Func<double> KeepS { get; set; }
+
+        /* The most views kept, whatever KeepS says, so a model publishing fast over a long keep cannot hold memory without bound; past it the oldest go. */
+        public const int MaxPastViews = 2048;
+        private bool _capLogged;
+
+        /* Views kept for earlier instants, for tests and the log. */
+        public int PastViews => _past.Count;
+
         /* `bind` receives each accepted snapshot's site bindings, on the publisher's thread. */
         public WorldModelStore(Action<string> log, Action<IReadOnlyDictionary<string, string>> bind)
         {
@@ -178,6 +198,7 @@ namespace Kerbcast
             lock (_gate) _closed = true;
             EndTenure();
             Memos.Clear();
+            _past.Clear();
         }
 
         /* Main thread: a game-state load. The snapshot is invalid until a
@@ -196,7 +217,11 @@ namespace Kerbcast
             _capturedFrame = frame;
             long f = Interlocked.Increment(ref _frame);
             Recycle(f);
-            if (!double.IsNaN(_lastUt) && ut < _lastUt) Invalidate($"UT went back from {_lastUt:F3} to {ut:F3}");
+            if (!double.IsNaN(_lastUt) && ut < _lastUt)
+            {
+                Invalidate($"UT went back from {_lastUt:F3} to {ut:F3}");
+                ForgetAfter(ut);
+            }
             _lastUt = ut;
             lock (_gate)
             {
@@ -211,8 +236,72 @@ namespace Kerbcast
                 else _view = new WorldModelView { Mode = _invalid ? WorldModelMode.Stale : WorldModelMode.Model, Snapshot = snap, Tenure = _tenure };
             }
             if (_view.Snapshot != null) _view.Snapshot.ReaderThread = Environment.CurrentManagedThreadId;
+            Remember(ut);
             return _view;
         }
+
+        /*
+         * Main thread: the view feeds read at game time `ut`, as a camera
+         * showing that instant must read it, from the views kept since. Call
+         * after this frame's Capture. Before the earliest kept view, that view
+         * still answers while it is truth, which needs no record of what was
+         * known; a model's does not. False when no kept view answers.
+         */
+        public bool TryViewAt(double ut, out WorldModelView view)
+        {
+            view = default;
+            if (double.IsNaN(ut) || _past.Count == 0) return false;
+            for (int i = _past.Count - 1; i >= 0; i--)
+            {
+                if (!(_past[i].FromUt <= ut)) continue;
+                view = _past[i].View;
+                return true;
+            }
+            if (_past[0].View.Mode != WorldModelMode.Truth) return false;
+            view = _past[0].View;
+            return true;
+        }
+
+        /* The view just captured joins the kept ones when it differs from the last, and views no instant within KeepS can read are let go. */
+        private void Remember(double ut)
+        {
+            double keep = KeepS != null ? KeepS() : 0;
+            if (!(keep > 0) || double.IsNaN(ut))
+            {
+                _past.Clear();
+                return;
+            }
+            int last = _past.Count - 1;
+            if (last < 0 || !SameView(_past[last].View, _view))
+            {
+                if (_view.Snapshot != null) _view.Snapshot.Kept = true;
+                _past.Add(new PastView { FromUt = ut, View = _view });
+            }
+            int drop = 0;
+            while (drop + 1 < _past.Count && _past[drop + 1].FromUt <= ut - keep) drop++;
+            if (_past.Count - drop > MaxPastViews)
+            {
+                drop = _past.Count - MaxPastViews;
+                if (!_capLogged)
+                {
+                    _capLogged = true;
+                    _log?.Invoke($"[Kerbcast][WORLD] {MaxPastViews} views kept for earlier instants: older ones go before the keep's {keep:F0} s (logged once)");
+                }
+            }
+            if (drop > 0) _past.RemoveRange(0, drop);
+        }
+
+        /* Game time went back to `ut`: what was read after it never happened. */
+        private void ForgetAfter(double ut)
+        {
+            int keep = _past.Count;
+            while (keep > 0 && _past[keep - 1].FromUt > ut) keep--;
+            _past.RemoveRange(keep, _past.Count - keep);
+        }
+
+        private static bool SameView(in WorldModelView a, in WorldModelView b) =>
+            a.Mode == b.Mode && a.Tenure == b.Tenure && ReferenceEquals(a.Snapshot, b.Snapshot)
+            && (a.Snapshot == null || a.Snapshot.Generation == b.Snapshot.Generation);
 
         /*
          * Main thread: a world model binds sites by key alone, so two sites of
@@ -402,7 +491,7 @@ namespace Kerbcast
                 var s = _toRecycle[i];
                 if (s.RetiredAt >= f) continue;
                 _toRecycle.RemoveAt(i);
-                if (_pool.Count < PoolCap) _pool.Push(s);
+                if (_pool.Count < PoolCap && !s.Kept) _pool.Push(s);
             }
         }
     }

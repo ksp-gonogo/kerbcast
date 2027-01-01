@@ -301,6 +301,12 @@ namespace Kerbcast
         public void Step(CommandCameraRig rig, bool force)
         {
             float now = Time.realtimeSinceStartup;
+            if (rig.TakeFresh())
+            {
+                /* The instant the camera shows jumped: the vantage is picked afresh for it, as for a new camera. */
+                _switch = new NetworkSwitch();
+                _force = true;
+            }
             if (!force && !_force && now - _passAt < NetworkMath.PassRealSeconds) return;
             /*
              * A flight scene builds its cameras before its first physics tick,
@@ -324,14 +330,18 @@ namespace Kerbcast
             _force = false;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             Resolve(now);
-            double ut = Planetarium.GetUniversalTime();
+            double present = Planetarium.GetUniversalTime();
+            /* At an earlier instant the camera shows, every vantage is placed, gated and scored as it stood then. */
+            double shownUt = rig.ShownUt;
+            bool shown = !double.IsNaN(shownUt);
+            double ut = shown ? shownUt : present;
             int count = _entries.Count;
-            Score(ut, count);
+            Score(ut, count, shown ? present : double.NaN);
 
-            /* The camera may stand somewhere the list no longer has; it counts as current only while it does. */
+            /* The camera may stand somewhere the list no longer has; it counts as current only while it does. An earlier instant has no forecast, whose motions are the present's. */
             int current = _switch.Current;
             bool lossSoon = false;
-            if (current >= 0 && current < count && _states[current] == VantageState.Ok)
+            if (!shown && current >= 0 && current < count && _states[current] == VantageState.Ok)
             {
                 double warp = Math.Max(1.0, TimeWarp.CurrentRate);
                 lossSoon = LosesSight(_entries[current], ut, Math.Min(NetworkMath.LossLeadRealSeconds * warp, NetworkMath.ForecastMaxUt),
@@ -346,7 +356,8 @@ namespace Kerbcast
             var pick = _switch.Decide(_states, _scores, count, _fallback, lossSoon, lossSoon ? _clearAhead : null, ut, now, _tuning);
             if (pick.Cuts)
             {
-                Debug.Log(NetworkMath.CutLine(_w.FlightId, ut, pick, current, _labels, _keys, _states, _scores, count));
+                Debug.Log(NetworkMath.CutLine(_w.FlightId, ut, pick, current, _labels, _keys, _states, _scores, count)
+                    + (shown ? $" shown=yes presentUT={present:F2}" : ""));
                 _switch.CutTo(pick.Index, ut, now);
                 var e = _entries[pick.Index];
                 /* At the start too, so the rig uses the skyline this pass already built for its site. */
@@ -374,8 +385,8 @@ namespace Kerbcast
         /* No vantage can stand in, so the feed blanks rather than show the craft from a place it may not be seen from. */
         public bool NothingPlaceable => _entries.Count == 0 || _switch.NothingPlaceable;
 
-        /* Gates and scores every vantage from what its own site knows, into _states, _scores, _labels and _keys. */
-        private void Score(double ut, int count)
+        /* Gates and scores every vantage from what its own site knows, into _states, _scores, _labels and _keys; at an earlier instant `ut` when `present` is set. */
+        private void Score(double ut, int count, double present)
         {
             var rules = GameStationRules.Now();
             bool gated = CommandCameraTargets.Gated();
@@ -388,27 +399,44 @@ namespace Kerbcast
                 var e = _entries[i];
                 _labels[i] = e.Label;
                 _keys[i] = e.Key;
-                var input = Gather(e, ut, rules, maxRange, over, sun);
+                var input = Gather(e, ut, present, rules, maxRange, over, sun);
                 _states[i] = NetworkMath.Gate(input);
                 _scores[i] = _states[i] == VantageState.Ok ? NetworkMath.Score(input, daylight) : double.NaN;
                 _occluders[i] = _states[i] == VantageState.Occluded ? input.Occluder : null;
             }
         }
 
-        private VantageInput Gather(Entry e, double ut, GameStationRules rules, double maxRange, OpticsKnobs over, CelestialBody sun)
+        private VantageInput Gather(Entry e, double ut, double present, GameStationRules rules, double maxRange, OpticsKnobs over, CelestialBody sun)
         {
             var v = new VantageInput();
             var site = e.Site;
+            bool shown = !double.IsNaN(present);
             v.Resolved = site != null;
             if (site == null) return v;
             v.Disabled = !site.StationEnabled(rules);
-            v.Gone = site.VantageGone;
+            /* A craft lost since still stood where the record has it at an earlier instant. */
+            v.Gone = site.VantageGone && !shown;
             if (v.Disabled || v.Gone) return v;
             /* Placed before the craft is read, so a lens with no position never scores as one standing on the craft. */
-            v.Placed = Station(site, ut, out var station, out var body);
+            BodiesThen then = default;
+            v.Placed = shown ? StationThen(site, ut, present, out var station, out var body, out then) : Station(site, ut, out station, out body);
             if (!v.Placed) return v;
-            var fix = e.Known.Subject(ut);
-            uint subject = e.Known.SubjectPersistentId;
+            var feed = e.Known as FeedFixSource;
+            if (shown && feed != null) feed.KnowAt(ut);
+            CraftFix fix;
+            uint subject;
+            try
+            {
+                fix = e.Known.Subject(ut);
+                subject = e.Known.SubjectPersistentId;
+                /* Truth knows a craft only as it is now: the history has where it was then. */
+                if (shown && e.Known.KnowsWhatIsDrawn && subject != 0) fix = SubjectThen(fix, subject, ut);
+                if (shown) fix = CommandCameraRig.InPicture(then, fix, ut);
+            }
+            finally
+            {
+                if (shown && feed != null) feed.KnowAt(double.NaN);
+            }
             v.IsSubject = site.HasVantage && subject != 0 && site.VantagePersistentId == subject;
             v.HasSubject = subject != 0;
             if (v.IsSubject || !v.HasSubject) return v;
@@ -421,8 +449,10 @@ namespace Kerbcast
             var bodyPos = ToD(body.position);
             var up = (station - bodyPos).Normalized;
             double radius = double.IsNaN(fix.RadiusM) ? CommandCameraMath.NominalCraftRadiusM : fix.RadiusM;
-            e.Occlusion.UseSite(site);
-            string occluder = e.Occlusion.FindOccluder(station, target, out _, radius);
+            e.Occlusion.UseSite(site, shown ? body : null);
+            string occluder = shown
+                ? e.Occlusion.FindOccluderThen(then, station, target, out _, radius)
+                : e.Occlusion.FindOccluder(station, target, out _, radius);
             if (occluder != null)
             {
                 if (occluder == body.bodyName) v.BelowHorizon = true;
@@ -436,7 +466,9 @@ namespace Kerbcast
             double sunElev = double.NaN;
             if (sun != null && sun != body)
             {
-                var toSun = (ToD(sun.position) - station).Normalized;
+                var sunAt = ToD(sun.position);
+                if (shown && then.TryCentre(sun, ut, out var sunThen)) sunAt = sunThen;
+                var toSun = (sunAt - station).Normalized;
                 sunElev = Math.Asin(Math.Max(-1.0, Math.Min(1.0, DVec3.Dot(toSun, up)))) * 180.0 / Math.PI;
             }
             var knobs = over.Over(_w.ScoreKnobs(site));
@@ -450,6 +482,33 @@ namespace Kerbcast
                 SunElevationDeg = sunElev,
             };
             return v;
+        }
+
+        /* The lens's world position at the earlier instant `ut`, in the picture of it drawn at `present`, and the bodies of that picture: a site on the ground where it stands, a craft where the history has it. */
+        private static bool StationThen(CommandCameraSite site, double ut, double present, out DVec3 station, out CelestialBody body, out BodiesThen then)
+        {
+            then = default;
+            if (!site.HasVantage)
+            {
+                if (!Station(site, ut, out station, out body)) return false;
+                then = BodiesThen.About(body, present, ut);
+                return true;
+            }
+            station = default;
+            if (!CommandCameraRig.TryCraftThen(site.VantagePersistentId, ut, out var at, out body)) return false;
+            then = BodiesThen.About(body, present, ut);
+            return then.TryPlace(body, at, ut, out station);
+        }
+
+        /* Truth's subject at the earlier instant `ut`, where the history has it about its body then. */
+        private static CraftFix SubjectThen(CraftFix fix, uint pid, double ut)
+        {
+            bool found = CommandCameraRig.TryCraftThen(pid, ut, out var at, out var body);
+            fix.State = found ? CraftFixState.Positioned : CraftFixState.Listed;
+            fix.World = at;
+            fix.Body = body;
+            fix.Live = false;
+            return fix;
         }
 
         /* The lens's world position now and the body it stands on or orbits. */

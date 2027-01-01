@@ -355,9 +355,9 @@ static partial class Program
         string pass = File.ReadAllText(Path.Combine(dir, "PicturePass.cs"));
         string before = Between(pass, "public void BeforeScaledLayer()", "\n        }\n");
         string after = Between(pass, "public void AfterScaledLayer()", "\n        }\n");
-        Check(before.Contains("if (lens.Past) ShiftTo(lens, bodies);") && before.Contains("if (lens.Past) FollowShift(lens);")
+        Check(before.Contains("bool apart = lens.Past && !lens.InScene;") && before.Contains("if (apart) ShiftTo(lens, bodies);") && before.Contains("if (apart) FollowShift(lens);")
             && Occurrences(pass, "_shift.Begin(") == 1 && Occurrences(pass, "_shift.Follow(") == 1 && Occurrences(pass, " ShiftTo(") == 2,
-            "scaled: only a past lens moves scaled space");
+            "scaled: only a past lens drawn apart from the scene moves scaled space");
         Check(after.Contains("finally { EndShift(); }") && after.IndexOf("RestoreScaled()", StringComparison.Ordinal) < after.IndexOf("EndShift()", StringComparison.Ordinal),
             "scaled: and it is put back last, whatever threw");
         foreach (var file in Directory.GetFiles(dir, "*.cs"))
@@ -372,10 +372,11 @@ static partial class Program
         string Read(string file) => File.ReadAllText(Path.Combine(dir, file));
         string camera = Read("KerbcastCamera.cs"), shown = Read("KerbcastCameraShown.cs"), layers = Read("PastLayers.cs");
         string frame = Between(camera, "private bool RenderFrame(", "\n        }\n");
-        int past = frame.IndexOf("if (past) RenderPastLocal(", StringComparison.Ordinal);
+        int past = frame.IndexOf("if (apart) RenderPastLocal(", StringComparison.Ordinal);
         int fx = frame.IndexOf("_fxHost", StringComparison.Ordinal);
         int other = past > 0 ? frame.IndexOf("\n                    else\n", past, StringComparison.Ordinal) : -1;
-        Check(past > 0 && other > past && fx > other, "layers: a past frame takes its own local render, and only the other one runs the effects");
+        Check(past > 0 && other > past && fx > other, "layers: a past frame drawn apart takes its own local render, and only the other one runs the effects");
+        Check(frame.Contains("bool apart = past && Rig == null;"), "layers: a command camera's past frame is drawn through the live layers");
         string local = Between(shown, "private void RenderPastLocal(", "\n        }\n");
         Check(local.Length > 0 && !local.Contains("_fxHost") && !local.Contains("PerFrame") && !local.Contains("_nearCam.Render") && !local.Contains("_farCam.Render"),
             "layers: which never renders the live cameras nor drives an effect or a mod");

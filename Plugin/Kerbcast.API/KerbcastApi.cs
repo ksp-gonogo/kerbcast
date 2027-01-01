@@ -71,6 +71,7 @@ namespace Kerbcast.Api
                 case ApiFeature.ShownTime:
                 case ApiFeature.CrewStill:
                 case ApiFeature.ChosenCraft:
+                case ApiFeature.CommandShownTime:
                     return true;
                 default:
                     return false;

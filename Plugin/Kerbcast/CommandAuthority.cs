@@ -236,7 +236,11 @@ namespace Kerbcast
 
         public CommandAuthority()
         {
-            WorldModel = new WorldModelStore(UnityEngine.Debug.Log, Sites.Replace) { Running = () => Api.KerbcastApi.Instance != null };
+            WorldModel = new WorldModelStore(UnityEngine.Debug.Log, Sites.Replace)
+            {
+                Running = () => Api.KerbcastApi.Instance != null,
+                KeepS = () => LightHistoryHost.History.HorizonS,
+            };
             if (KerbcastSettings.EnableTelemetry) WorldModel.FillMeter = Telemetry.WorldModelFill;
             Lock = new CommandLock(WorldModel, UnityEngine.Debug.Log);
         }

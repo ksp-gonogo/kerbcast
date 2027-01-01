@@ -50,6 +50,12 @@ namespace Kerbcast
         private uint _subjectPid;
         private string _subjectName = "";
         private bool _threwLogged;
+        private double _subjectKnownAt = double.NaN;
+
+        /* The instant this source answers as it was known then, NaN for the present. */
+        private double _knownAt = double.NaN;
+
+        private bool KnowsThen => !double.IsNaN(_knownAt);
 
         /* A feed's source: its site as it is now, its subject request, and its flightId for the log. */
         /* `recordsSubject` false keeps the craft it resolves out of the selection, for a source that only scores, beside the feed's own. */
@@ -87,6 +93,15 @@ namespace Kerbcast
             return source;
         }
 
+        /*
+         * From now on answers as the model stood at game time `ut`, NaN for as
+         * it stands now. Places come about their bodies where those stand
+         * now, as ever. Only the subject's record in the snapshot read then
+         * is read back: records kept from other snapshots may have been
+         * published after `ut`.
+         */
+        public void KnowAt(double ut) => _knownAt = ut;
+
         public bool KnowsWhatIsDrawn => false;
         /* A record vouches for its own window, which SubjectMotion gives. */
         public double SubjectPathFromUt => double.NegativeInfinity;
@@ -105,16 +120,18 @@ namespace Kerbcast
             {
                 var view = Capture(ut);
                 long generation = view.Snapshot != null ? view.Snapshot.Generation : 0;
-                if (_subjectFrame == Time.frameCount && _subjectGeneration == generation && _subjectWanted == wanted && _subjectUt == ut)
+                if (_subjectFrame == Time.frameCount && _subjectGeneration == generation && _subjectWanted == wanted && _subjectUt == ut
+                    && _subjectKnownAt.Equals(_knownAt))
                     fix = _subjectFix;
                 else
                 {
                     fix = wanted == 0 ? CraftFix.Unknown(0) : Placed(view, ModelLookup.Find(view, ScopeIndex(view), wanted, ut, BodyKnownFn), ut, true);
-                    if (generation != _keptGeneration) Keep(view, wanted, generation);
+                    if (generation != _keptGeneration && !KnowsThen) Keep(view, wanted, generation);
                     _subjectFrame = Time.frameCount;
                     _subjectGeneration = generation;
                     _subjectWanted = wanted;
                     _subjectUt = ut;
+                    _subjectKnownAt = _knownAt;
                     _subjectFix = fix;
                 }
             }
@@ -176,7 +193,7 @@ namespace Kerbcast
             {
                 try
                 {
-                    return KeptIsSubject(Capture(double.NaN)) ? _kept.EarliestUt : double.NaN;
+                    return !KnowsThen && KeptIsSubject(Capture(double.NaN)) ? _kept.EarliestUt : double.NaN;
                 }
                 catch (Exception ex)
                 {
@@ -190,7 +207,7 @@ namespace Kerbcast
         {
             try
             {
-                return KeptIsSubject(Capture(double.NaN)) ? _kept.SpeedOver(fromUt, toUt, toFrame) : double.NaN;
+                return !KnowsThen && KeptIsSubject(Capture(double.NaN)) ? _kept.SpeedOver(fromUt, toUt, toFrame) : double.NaN;
             }
             catch (Exception ex)
             {
@@ -207,7 +224,7 @@ namespace Kerbcast
         private bool TryKept(WorldModelView view, double ut, CraftFix refused, out CraftFix fix)
         {
             fix = refused;
-            if (!KeptIsSubject(view) || !_kept.TryFind(ut, out var r, out var path, out double floorM, out bool readBack)) return false;
+            if (KnowsThen || !KeptIsSubject(view) || !_kept.TryFind(ut, out var r, out var path, out double floorM, out bool readBack)) return false;
             var world = KinematicsWorld.Now();
             var body = world.Body(r.BodyIndex);
             if (body == null || !ModelRecordHistory.TryPlace(r, path, floorM, readBack, world.Of(body), ut, out var rel)) return false;
@@ -435,8 +452,13 @@ namespace Kerbcast
             return fix;
         }
 
-        private WorldModelView Capture(double ut) =>
-            _store.Capture(Time.frameCount, double.IsNaN(ut) ? Planetarium.GetUniversalTime() : ut);
+        /* The view this frame reads: the present's, or the one feeds read at the instant KnowAt names, which is Waiting when none was kept. */
+        private WorldModelView Capture(double ut)
+        {
+            var now = _store.Capture(Time.frameCount, Planetarium.GetUniversalTime());
+            if (!KnowsThen) return now;
+            return _store.TryViewAt(_knownAt, out var then) ? then : new WorldModelView { Mode = WorldModelMode.Waiting, Tenure = now.Tenure };
+        }
 
         /* The scope this source reads, -1 for none, worked out once per frame and snapshot. An unbound feed is logged once. */
         private int ScopeIndex(WorldModelView view)
@@ -475,7 +497,7 @@ namespace Kerbcast
             return site.NodeName;
         }
 
-        private static bool TryPlace(WorldModelSnapshot snap, in ModelRecord r, double ut, out DVec3 world, out CelestialBody body)
+        private bool TryPlace(WorldModelSnapshot snap, in ModelRecord r, double ut, out DVec3 world, out CelestialBody body)
         {
             world = default;
             var kinematics = KinematicsWorld.Now();
@@ -483,6 +505,7 @@ namespace Kerbcast
             if (body == null || !snap.TryStateAt(r, kinematics.Of(body), ut, out var rel, out _)) return false;
             world = kinematics.ToWorld(body, rel);
             if (!Finite(world)) return false;
+            if (KnowsThen) return true;
             float now = Time.realtimeSinceStartup;
             if (now >= _nextCheckAt)
             {
