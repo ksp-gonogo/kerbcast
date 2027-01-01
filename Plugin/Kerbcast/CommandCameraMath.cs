@@ -1138,6 +1138,9 @@ namespace Kerbcast
         public const double PointBelowPx = 6.0;
         /* A subject drawn as a model goes back to the point of light only under this, so one near the line does not flip. */
         public const double ModelLeaveBelowPx = 4.0;
+        /* The same two lines for a subject in a body's shadow: the point of light is sunlight, so there it has none to go back to. */
+        public const double ShadePointBelowPx = 1.5;
+        public const double ShadeModelLeaveBelowPx = 1.0;
 
         /*
          * The radius a rig judges its unloaded subject by: the model built
@@ -1152,16 +1155,30 @@ namespace Kerbcast
          * Whether a rig draws its unloaded subject as a model: always with the
          * model setting, and with the marker setting once the subject spans
          * PointBelowPx or more, until it drops under ModelLeaveBelowPx
-         * (`wasModel` says which it was last frame).
+         * (`wasModel` says which it was last frame). A subject in shade keeps
+         * its model down to a pixel. `exhaustM` is how far the flames and smoke
+         * drawn with the model last frame reached: they go with it, so it stays
+         * while they are wide enough to see.
          */
         public static bool SubjectAsModel(bool modelSetting, bool marker, bool wasModel, double radius, double distance, double fovDeg,
-            int rows)
+            int rows, bool lit = true, double exhaustM = 0)
         {
             if (modelSetting) return true;
             if (!marker) return false;
             double across = 2.0 * BracketHalfPx(radius, distance, fovDeg, rows);
-            return across >= (wasModel ? ModelLeaveBelowPx : PointBelowPx);
+            if (wasModel && BracketHalfPx(exhaustM, distance, fovDeg, rows) >= ModelLeaveBelowPx) return true;
+            return across >= (lit ? wasModel ? ModelLeaveBelowPx : PointBelowPx : wasModel ? ShadeModelLeaveBelowPx : ShadePointBelowPx);
         }
+
+        /*
+         * Whether the point of light is drawn: for a sunlit subject too small
+         * for its model, whether or not the model is drawn. A model kept only
+         * for its flames and smoke is itself too small to see, and those fade
+         * before the last of them is gone. `wasPoint` says whether it was a
+         * point last frame.
+         */
+        public static bool SubjectPoint(bool lit, bool model, bool wasPoint, double radius, double distance, double fovDeg, int rows) =>
+            lit && (!model || !SubjectAsModel(false, true, !wasPoint, radius, distance, fovDeg, rows));
 
         /*
          * Whether a rig shows the model it decided on this frame: only one
@@ -1671,6 +1688,10 @@ namespace Kerbcast
 
         /* Depth range the craft occupies, centred on its CoM. */
         public static double ClipSpan(double craftRadius) => 2.0 * craftRadius + ClipSlackMeters;
+
+        /* What the clip planes keep round a drawn craft: its model, or its engines' plumes where they reach further. */
+        public static double ClipRadius(double modelRadius, double plumeReach) =>
+            Finite(plumeReach) && plumeReach > modelRadius ? plumeReach : modelRadius;
 
         /* Clip planes for one tick.
 

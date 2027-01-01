@@ -2077,12 +2077,18 @@ namespace Kerbcast
         private void DecideStandIn(KerbcastCamera cam, double ut, DVec3 station, ref DrawnPlan p)
         {
             double size = SubjectSizeM(out bool guessed);
+            _plumeReach = 0;
+            double exhaust = _exhaustM;
+            _exhaustM = 0;
             p.Model = p.StandIn
-                && CommandCameraMath.SubjectAsModel(_wantModel, _marker != null, _modelShown, size, p.Distance, _fov, RenderRows(cam));
+                && CommandCameraMath.SubjectAsModel(_wantModel, _marker != null, _modelShown, size, p.Distance, _fov, RenderRows(cam),
+                    p.Lit, exhaust);
             if (p.Model) EnsureModel(cam);
             _modelShown = CommandCameraMath.ShowsModel(p.Model, ModelMatches(), _wantModel, guessed);
             /* With no model to show the marker stands in, rather than nothing; the model setting has no marker. */
             if (!_wantModel) p.Model = _modelShown;
+            _pointShown = p.StandIn && !p.Blocked
+                && CommandCameraMath.SubjectPoint(p.Lit, p.Model, _pointShown, size, p.Distance, _fov, RenderRows(cam));
             if (!_modelShown && _standIn != null) _standIn.Place(false, default, Quaternion.identity, 1f);
             if (_modelShown)
             {
@@ -2116,10 +2122,40 @@ namespace Kerbcast
                 _standIn.ShadeLayer = ShadeLayerFor(light, ut, p.Distance);
                 _standIn.Place(light != StandInLight.Hidden, at, rotation, (float)p.PlanScale);
                 if (parts != null) _standIn.FaceAir(_drawn.ShownPid, _drawn.ShownUt);
+                _standIn.Plumes = light != StandInLight.Hidden && parts != null;
+                if (_standIn.Plumes)
+                {
+                    _plumeReach = BuildPlumes(cam, station, p);
+                    _exhaustM = _plumeReach / p.PlanScale;
+                }
                 NoteModelMode(ut, p.Distance, p.PlanDistance, p.PlanScale);
             }
             /* The pass leaves the subject to the rig only when the rig has something to draw it with. */
             if (p.StandIn && (p.Model ? _modelShown : _marker != null)) _cam.Picture.RigDraws(new RigDrawn(_drawn.PersistentId, _drawn.ShownPast ? _drawn.ShownPid : 0));
+        }
+
+        /* How far the subject's plumes reach from where its model is drawn, 0 for none, so the clip planes keep them. */
+        private double _plumeReach;
+        /* The marker stands for the subject this frame, alone or with a model too small to see. */
+        private bool _pointShown;
+        /* The same reach at the subject's own distance, in metres. */
+        private double _exhaustM;
+
+        /*
+         * The exhaust of the model's engines as they burned at the instant
+         * drawn, built once a frame round the lens and shown around each of
+         * the camera's renders of the model. Returns how far it reaches from
+         * the model's centre.
+         */
+        private double BuildPlumes(KerbcastCamera cam, DVec3 station, in DrawnPlan p)
+        {
+            var eye = new Vector3((float)station.X, (float)station.Y, (float)station.Z);
+            PastPlumes.Begin(cam.NearLayer, eye, _standIn);
+            PastPlumes.Add(_standIn, _drawn.ShownPid, _drawn.ShownUt, (float)p.PlanScale);
+            PastPlumes.End(0);
+            PastPlumes.Hide();
+            var centre = p.Toward * p.PlanDistance;
+            return PastPlumes.ReachFrom(new Vector3((float)centre.X, (float)centre.Y, (float)centre.Z));
         }
 
         private static readonly int[] s_spares = new int[32];
@@ -2182,7 +2218,7 @@ namespace Kerbcast
             DecideStandIn(cam, ut, station, ref p);
             UpdateSubpixel(cam, ut, p.Distance, p.PlanDistance, p.PlanScale, p.Blocked, p.Model);
 
-            _plan = CommandCameraMath.PlanClips(p.PlanDistance, _drawn.Radius * p.PlanScale, p.Blocked, _hasFar, _wasSplit,
+            _plan = CommandCameraMath.PlanClips(p.PlanDistance, CommandCameraMath.ClipRadius(_drawn.Radius * p.PlanScale, _plumeReach), p.Blocked, _hasFar, _wasSplit,
                 _nearNativeNear, _nearNativeFar, _farNativeNear, _farNativeFar);
             ApplyPlan(cam);
 
@@ -2190,7 +2226,7 @@ namespace Kerbcast
             {
                 var rt = cam.NearLayer != null ? cam.NearLayer.targetTexture : null;
                 var optics = _optics != null && _opticsFrame.Active ? _optics.Marker(_opticsFrame, CommandCameraMarker.DotSizePixels) : default;
-                _marker.Place(p.Lit && p.StandIn && !p.Model && !p.Blocked, station, p.Toward, p.Distance, lensRotation,
+                _marker.Place(_pointShown, station, p.Toward, p.Distance, lensRotation,
                     (float)_fov, rt != null ? rt.height : cam.RenderHeight, optics);
             }
         }
@@ -2811,7 +2847,7 @@ namespace Kerbcast
             bool sub = across < below;
             _standIn.SubpixelMode = sub;
             _subpixelActive = CommandCameraMath.SubpixelDrawn(sub, across, SubpixelFloorPx, occluded);
-            double span = CommandCameraMath.ClipSpan(_standIn.Radius * planScale);
+            double span = CommandCameraMath.ClipSpan(CommandCameraMath.ClipRadius(_standIn.Radius * planScale, _plumeReach));
             _subpixelNear = (float)Math.Max(0.05, planDistance - span);
             _subpixelFar = (float)(planDistance + span);
             if (!_subpixelActive) _subpixel.Reset();

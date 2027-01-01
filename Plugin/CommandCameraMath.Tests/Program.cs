@@ -513,6 +513,24 @@ Check(CommandCameraMath.SubjectAsModel(false, true, false, 3.03 * onePx, 10000, 
 Check(CommandCameraMath.SubjectAsModel(false, true, true, 2.5 * onePx, 10000, 1.0, 1000)
     && !CommandCameraMath.SubjectAsModel(false, true, true, 1.9 * onePx, 10000, 1.0, 1000),
     "subject: a model goes back to a point only under ModelLeaveBelowPx");
+Check(CommandCameraMath.SubjectAsModel(false, true, true, 3.3, 10293, 13.6, 720, lit: false)
+    && !CommandCameraMath.SubjectAsModel(false, true, true, 3.3, 10293, 13.6, 720),
+    "subject: two pixels across in shade it stays a model, as no point is drawn there; in sunlight it is a point");
+Check(CommandCameraMath.SubjectAsModel(false, true, false, 0.8 * onePx, 10000, 1.0, 1000, lit: false)
+    && !CommandCameraMath.SubjectAsModel(false, true, false, 0.7 * onePx, 10000, 1.0, 1000, lit: false)
+    && CommandCameraMath.SubjectAsModel(false, true, true, 0.6 * onePx, 10000, 1.0, 1000, lit: false)
+    && !CommandCameraMath.SubjectAsModel(false, true, true, 0.4 * onePx, 10000, 1.0, 1000, lit: false),
+    "subject: in shade it is a model from a pixel and a half, down to one");
+Check(CommandCameraMath.SubjectAsModel(false, true, true, 0.1 * onePx, 10000, 1.0, 1000, exhaustM: 4.1 * onePx)
+    && !CommandCameraMath.SubjectAsModel(false, true, true, 0.1 * onePx, 10000, 1.0, 1000, exhaustM: 3.9 * onePx)
+    && !CommandCameraMath.SubjectAsModel(false, true, false, 0.1 * onePx, 10000, 1.0, 1000, exhaustM: 4.1 * onePx),
+    "subject: a model stays while the flames and smoke drawn with it are wide enough to see");
+Check(CommandCameraMath.SubjectPoint(true, true, false, 3.3, 20000, 21, 720) && !CommandCameraMath.SubjectPoint(false, true, false, 3.3, 20000, 21, 720),
+    "point: a model kept for its fading smoke, under a pixel wide, has the point drawn with it in sunlight and not in shade");
+Check(!CommandCameraMath.SubjectPoint(true, true, false, 2.5 * onePx, 10000, 1.0, 1000) && CommandCameraMath.SubjectPoint(true, true, true, 2.5 * onePx, 10000, 1.0, 1000)
+    && !CommandCameraMath.SubjectPoint(true, true, true, 3.1 * onePx, 10000, 1.0, 1000),
+    "point: one shown with a model stays until the model is wide enough, so it does not flip near the line");
+Check(CommandCameraMath.SubjectPoint(true, false, false, 20, 400, 1.0, 1000), "point: with no model to show the point stands in at any size");
 Check(CommandCameraMath.SubjectSizeM(20, 15, 100) == 20 && CommandCameraMath.SubjectSizeM(0, 15, 100) == 15
     && CommandCameraMath.SubjectSizeM(0, 0, 100) == 100, "subject size: the model, else the history's parts, else the guess");
 

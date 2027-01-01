@@ -273,6 +273,7 @@ var picturePins = new[]
         "truth with a light speed decides from the picture: a craft drawn in the past is aimed there, and one whose last light the picture says is in has no fix"),
     Pin.Line("CommandCameraRig.cs", "CommandCameraRig.KnownSubject", "if (!_known.KnowsWhatIsDrawn && AimOnDrawnBody(lensBody, now.World, out var onDrawnGround)) now.World = onDrawnGround;", 1,
         "a world model's place on the lens's own ground follows that ground's spin at the drawn instant"),
+    Pin.Whole("CommandCameraRig.cs", "CommandCameraRig.BuildPlumes", "picture: the drawn craft's plumes on its stand-in"),
     Pin.Line("CommandCameraRig.cs", "CommandCameraRig.LensBodyDrawnAt", "_cam.Picture.Place(LensAt(ut, station, lensBody));", 1,
         "the lens is placed so its body's drawn instant can be read before the aim is solved"),
     Pin.Line("CommandCameraRig.cs", "CommandCameraRig.LensBodyDrawnAt", "return _cam.Picture.TryDrawnBody(lensBody, out _, out double dt) ? ut : ut + dt;", 1,
