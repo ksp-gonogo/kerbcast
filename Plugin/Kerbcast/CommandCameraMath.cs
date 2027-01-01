@@ -1341,6 +1341,20 @@ namespace Kerbcast
         public static bool SavedRecordCounts(bool liveVesselsAuthoritative, bool vesselBuilt, bool vesselDestroyed) =>
             !liveVesselsAuthoritative && !(vesselBuilt && vesselDestroyed);
 
+        /* How long after a scene begins records of the last scene's craft can still mean its own are on their way. */
+        public const double CraftLoadSeconds = 10.0;
+
+        /*
+         * Whether a scene's craft are in place, so one not found is really
+         * gone. Flight says so itself. The Space Center and the Tracking
+         * Station open on the game state of the scene before, whose records
+         * name craft destroyed with it (`staleRecord`), until they load the
+         * save. Later than CraftLoadSeconds such a record is of a craft lost
+         * in this scene.
+         */
+        public static bool SceneCraftLoaded(bool flight, bool flightReady, bool staleRecord, double sinceSceneS) =>
+            flight ? flightReady : !staleRecord || sinceSceneS > CraftLoadSeconds;
+
         public const string EligibleOk = "ok";
         public const string EligibleTooFar = "tooFar";
         public const string EligibleLevelTooLow = "levelTooLow";

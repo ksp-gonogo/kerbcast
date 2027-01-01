@@ -599,8 +599,27 @@ namespace Kerbcast
                 carried?.Orbit, carried?.Shown ?? double.NaN, ruled: n.Rule != null);
         }
 
-        /* False while a flight scene is still putting its craft in place; every other scene has them from the game state it starts with. */
-        internal static bool SceneCraftLoaded => !HighLogic.LoadedSceneIsFlight || FlightGlobals.ready;
+        /* False while the scene is still putting its craft in place (CommandCameraMath.SceneCraftLoaded). */
+        internal static bool SceneCraftLoaded
+        {
+            get
+            {
+                bool flight = HighLogic.LoadedSceneIsFlight;
+                double since = Time.timeSinceLevelLoad;
+                bool stale = !flight && since <= CommandCameraMath.CraftLoadSeconds && AnyStaleRecord();
+                return CommandCameraMath.SceneCraftLoaded(flight, FlightGlobals.ready, stale, since);
+            }
+        }
+
+        /* A record whose Vessel was built and has been destroyed: Unity-null while still referenced. */
+        private static bool AnyStaleRecord()
+        {
+            var protos = HighLogic.CurrentGame?.flightState?.protoVessels;
+            if (protos == null) return false;
+            for (int i = 0; i < protos.Count; i++)
+                if (protos[i] != null && !ReferenceEquals(protos[i].vesselRef, null) && protos[i].vesselRef == null) return true;
+            return false;
+        }
 
         private static void WarnWatchGone(SavedNetwork n) =>
             Debug.LogWarning($"[Kerbcast][CMDCAM] saved network '{n.Name}' watches craft {n.WatchPersistentId}, which no longer exists; "

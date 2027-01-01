@@ -2375,5 +2375,10 @@ Check(!CommandCameraMath.SubpixelDrawn(false, 2.0, 0.5, false), "a model drawn d
     Check(inf.Step(8, 0.1, 1.0) == 8, "uncertainty hold: an unbounded value is not held over a bounded one");
 }
 
+Check(!CommandCameraMath.SceneCraftLoaded(false, false, true, 0.5), "back from a flight, the Space Center's craft are still to come while the flight's records stand");
+Check(CommandCameraMath.SceneCraftLoaded(false, false, false, 0.5), "a scene opened on a fresh game state has its craft at once");
+Check(CommandCameraMath.SceneCraftLoaded(false, false, true, 60), "a craft lost later in the scene does not make the rest wait");
+Check(CommandCameraMath.SceneCraftLoaded(true, true, true, 0.5) && !CommandCameraMath.SceneCraftLoaded(true, false, false, 60), "flight goes by its own ready flag");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;
