@@ -233,13 +233,19 @@ namespace Kerbcast
         }
 
         /* In a scene with vessels and bodies, and the ring is on. */
-        private bool Ready()
+        private bool Ready() => History.Active && !_sceneLoading && SceneReady;
+
+        /* The scene's craft and clock are in place. */
+        internal static bool SceneReady
         {
-            if (!History.Active || _sceneLoading || Planetarium.fetch == null || FlightGlobals.fetch == null) return false;
-            var scene = HighLogic.LoadedScene;
-            if (scene == GameScenes.FLIGHT) return FlightGlobals.ready;
-            return (scene == GameScenes.SPACECENTER || scene == GameScenes.TRACKSTATION)
-                && FlightGlobals.Bodies != null && FlightGlobals.Bodies.Count > 0;
+            get
+            {
+                if (Planetarium.fetch == null || FlightGlobals.fetch == null) return false;
+                var scene = HighLogic.LoadedScene;
+                if (scene == GameScenes.FLIGHT) return FlightGlobals.ready;
+                return (scene == GameScenes.SPACECENTER || scene == GameScenes.TRACKSTATION)
+                    && FlightGlobals.Bodies != null && FlightGlobals.Bodies.Count > 0;
+            }
         }
 
         private static double Ut => Planetarium.GetUniversalTime();
@@ -391,6 +397,7 @@ namespace Kerbcast
             {
                 _trimCooldown = TrimIntervalS;
                 History.Trim(Ut);
+                CommandOrders.Trim(History.FloorUt);
             }
             _logCooldown -= Time.unscaledDeltaTime;
             if (_logCooldown <= 0 && History.Active && History.TrackCount > 0)

@@ -221,6 +221,8 @@ namespace Kerbcast
         /* Networks this version cannot read (a newer one wrote them), written back as they were. */
         private readonly List<CfgNode> _kept = new List<CfgNode>();
         private readonly HashSet<int> _keptSlots = new HashSet<int>();
+        /* Whether a camera still wears a slot's id though no network here has it: one deleted a moment ago, showing an earlier instant. Null for never. */
+        public Func<uint, bool> InUse { get; set; }
         private readonly List<SavedNetworkOutcome> _outcomes = new List<SavedNetworkOutcome>();
         private int _nextSlot;
         /* This scene's craft merges by absorbed id, kept after a game save so a form opened before the dock still resolves. */
@@ -544,7 +546,7 @@ namespace Kerbcast
             for (int k = 0; k < CameraId.NetworkSlots; k++)
             {
                 int slot = (_nextSlot + k) % CameraId.NetworkSlots;
-                if (!used.Contains(slot)) return slot;
+                if (!used.Contains(slot) && !(InUse != null && InUse(CameraId.NetworkWireId(slot)))) return slot;
             }
             return -1;
         }

@@ -62,6 +62,8 @@ namespace Kerbcast
 
         /* Called right before the layers render. */
         RigFrame PrepareRender(KerbcastCamera cam);
+        /* PrepareRender at the earlier instant `shownUt`: Blank with `undrawn` set when it cannot be drawn, or None for a blank the present orders. */
+        RigFrame PrepareShown(KerbcastCamera cam, double shownUt, out UndrawnReason undrawn);
         void RenderBetweenFarAndNear(KerbcastCamera cam);
         /* After every layer has drawn, before the frame is captured. */
         void AfterLayersRender(KerbcastCamera cam);
@@ -2240,6 +2242,9 @@ namespace Kerbcast
                 case ShownStep.Withhold:
                     PublishUndrawn(shown, UndrawnReason.Withheld);
                     return;
+                case ShownStep.Draw when Rig != null:
+                    DrawRigShown(Rig, shown);
+                    return;
                 case ShownStep.Draw:
                     var undrawn = UndrawnReason.Unknown;
                     bool published = false;
@@ -2288,11 +2293,56 @@ namespace Kerbcast
             RenderFrame(shown);
         }
 
+        /*
+         * A command camera's frame of the earlier instant `shown`: the rig
+         * solves its view at that instant, and the frame is drawn through the
+         * live layers, lit as the instant was, or sent black with the reason
+         * it cannot be drawn.
+         */
+        private void DrawRigShown(ICameraRig rig, in ShownFrame shown)
+        {
+            var undrawn = UndrawnReason.Unknown;
+            bool published = false;
+            try
+            {
+                var frame = rig.PrepareShown(this, shown.Ut, out undrawn);
+                if (frame == RigFrame.Skip) return;
+                if (frame == RigFrame.Blank)
+                {
+                    /* A blank the present orders goes out as the present's does. */
+                    if (undrawn == UndrawnReason.None) PublishBlack();
+                    else PublishUndrawn(shown, undrawn);
+                    return;
+                }
+                undrawn = Picture.TryDrawnSun(out var sun) ? UndrawnReason.None : UndrawnReason.NoRecord;
+                if (undrawn == UndrawnReason.None)
+                {
+                    PastLight.Hold(Picture.LensPoint, Picture.LensBody, sun);
+                    /* The stars stand still while the picture is turned with its body, so their camera turns back. */
+                    _galaxyRot?.Pose(default, ToUnity(Picture.PastBodyTurn.Conjugate) * _nearCam.transform.rotation);
+                    published = RenderFrame(shown);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogPastFailure($"solving a command camera at a recorded instant threw: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                try { PastLight.Release(); }
+                finally { _galaxyRot?.Unpose(); }
+            }
+            undrawn = PastFailures.Undrawn(undrawn, published);
+            if (undrawn != UndrawnReason.None) PublishUndrawn(shown, undrawn);
+        }
+
         /* Renders every layer from where the camera stands and publishes the frame. False when nothing was published. */
         private bool RenderFrame(ShownFrame shown)
         {
             bool past = shown.FromRecord;
             long preparing = System.Diagnostics.Stopwatch.GetTimestamp();
+            /* A recorded instant drawn by layers of its own, apart from the live scene; a rig's is drawn through the live layers. */
+            bool apart = past && Rig == null;
             try
             {
                 bool blank = Picture.Prepare() == RigFrame.Blank;
@@ -2345,7 +2395,7 @@ namespace Kerbcast
                     /* By day in an atmosphere KSP tints the galaxy cube black, and a
                        black cube over a black clear is the clear: clearing gives the
                        same frame without a camera render (see GalaxyBlackout). */
-                    var tint = past ? PastGalaxyTint() : Rig?.GalaxyTint();
+                    var tint = apart ? PastGalaxyTint() : Rig?.GalaxyTint();
                     if (KerbcastSettings.EnableGalaxySkip
                         && (_integrationHost == null || !_integrationHost.Touches(CameraLayers.Galaxy))
                         && GalaxySky.CanClear(_galaxyCam, tint))
@@ -2403,12 +2453,12 @@ namespace Kerbcast
                         float fade = r.material.HasProperty(_fadeAltitudeId)
                             ? r.material.GetFloat(_fadeAltitudeId)
                             : 1f;
-                        if (past && r == _coveredSphere)
+                        if (apart && r == _coveredSphere)
                         {
                             _faderOverrides.Add(new FaderState { Renderer = r, WasEnabled = wasEnabled, OriginalFade = fade });
                             r.enabled = false;
                         }
-                        else if (past && r == _sphereBehind.Renderer && r.material.HasProperty(_sphereBehind.Id))
+                        else if (apart && r == _sphereBehind.Renderer && r.material.HasProperty(_sphereBehind.Id))
                         {
                             /* Behind the ground as it fades, at the opacity stock's fader gives the past lens's height, not what it left for the live view. */
                             _faderOverrides.Add(new FaderState
@@ -2437,7 +2487,7 @@ namespace Kerbcast
                                 $"scaledSunLight={(ssl == null ? "null" : $"enabled={ssl.enabled} intensity={ssl.intensity} color={ssl.color} cullingMask={ssl.cullingMask}")}");
                         }
                         Picture.BeforeScaledLayer();
-                        if (past) _scaledRot.Follow();
+                        if (apart) _scaledRot.Follow();
                         _integrationHost?.PerFrame(_scaledCam, CameraLayers.Scaled, BuildIntegrationFrameState(CameraLayers.Scaled));
                         RenderScaledWithRig();
                         if (_firstRender)
@@ -2477,7 +2527,7 @@ namespace Kerbcast
                 /* The picture's local-layer changes are undone whatever throws in between. */
                 try
                 {
-                    if (past) RenderPastLocal();
+                    if (apart) RenderPastLocal();
                     else
                     {
                         Picture.BeforeLocalLayers();

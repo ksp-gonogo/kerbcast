@@ -54,6 +54,40 @@ namespace Kerbcast
             return (LightHistoryHost.KeptSeconds > 0 || LightHistoryHost.KeptHeld) && KeptCameraStore.Count > 0;
         }
 
+        /*
+         * Removes a created command camera for good. A network showing an
+         * instant from before now plays on instead, unchangeable, until its
+         * clock reaches now (EndDeletedNetworks); any other camera ends here.
+         */
+        internal bool DeleteCommandCamera(uint flightId)
+        {
+            double now = Planetarium.GetUniversalTime();
+            if (_commandProvider == null || !PlaysOut(flightId, now) || !_commandProvider.PlayOut(flightId, now)) return DestroyCommandCamera(flightId);
+            Debug.Log($"[Kerbcast][CMDCAM] network cam={flightId} deleted at UT={now:F2}; its feed plays on until the instant it shows gets there");
+            return true;
+        }
+
+        private bool PlaysOut(uint flightId, double deletedUt)
+        {
+            double now = Planetarium.GetUniversalTime();
+            bool shown = CommandAuthority.ShownTimes.TryShown(flightId, now, out double ut);
+            return ShownCommandRules.PlaysOut(deletedUt, now, shown, ut, LightHistoryHost.KeptSeconds);
+        }
+
+        private Func<uint, double, bool> _playsOut;
+
+        /* Ends every deleted network that has played out: each frame before anything is drawn, so none shows the present, and whenever a clock or the lock changes. */
+        internal void EndDeletedNetworks()
+        {
+            if (_commandProvider == null) return;
+            uint over;
+            while ((over = _commandProvider.PlayedOut(_playsOut ?? (_playsOut = PlaysOut))) != 0)
+            {
+                Debug.Log($"[Kerbcast][CMDCAM] deleted network cam={over} has played out");
+                if (!DestroyCommandCamera(over)) return;
+            }
+        }
+
         private void OnPartExplode(GameEvents.ExplosionReaction _) => _losses.Explosion();
 
         private void OnPartDied(Part part) => _losses.Died(part);

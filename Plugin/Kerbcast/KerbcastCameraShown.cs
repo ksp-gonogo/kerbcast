@@ -161,27 +161,30 @@ namespace Kerbcast
         internal bool TryGroundLens(double ut, double now, out CelestialBody body, out Vector3d lens) =>
             Picture.TryGroundLens(OnPart(PresentAim), ut, now, out body, out lens);
 
-        /* What this camera does with a capture now. A rig's camera, and one in a scene with no authority, shows the present. */
+        /* What this camera does with a capture now. One in a scene with no authority shows the present, and a rig's camera is never withheld. */
         private ShownFrame NextShown()
         {
             double now = Planetarium.fetch != null ? Planetarium.GetUniversalTime() : double.NaN;
-            var auth = Rig == null ? KerbcastCore.Instance?.CommandAuthority : null;
+            var auth = KerbcastCore.Instance?.CommandAuthority;
             return auth == null || double.IsNaN(now)
                 ? new ShownFrame { Step = ShownStep.Present, Ut = now }
-                : auth.ShownTimes.Next(FlightId, now, auth.WithholdsUnordered);
+                : auth.ShownTimes.Next(FlightId, now, Withholds(auth));
         }
 
         /* Whether this camera has been told to show something other than the present since a frame of it was rendered. */
         private bool PresentRefused()
         {
-            var auth = Rig == null ? KerbcastCore.Instance?.CommandAuthority : null;
+            var auth = KerbcastCore.Instance?.CommandAuthority;
             return auth != null && Planetarium.fetch != null
-                && auth.ShownTimes.RefusesPresent(FlightId, Planetarium.GetUniversalTime(), auth.WithholdsUnordered);
+                && auth.ShownTimes.RefusesPresent(FlightId, Planetarium.GetUniversalTime(), Withholds(auth));
         }
+
+        /* WithholdUnordered, which a command camera's feed does not take: it shows the present until told otherwise. */
+        private bool Withholds(CommandAuthority auth) => Rig == null && auth.WithholdsUnordered;
 
         private void NoteSent(in ShownFrame shown)
         {
-            if (Rig == null && !double.IsNaN(shown.Ut)) KerbcastCore.Instance?.CommandAuthority?.ShownTimes.Sent(FlightId, shown);
+            if (!double.IsNaN(shown.Ut)) KerbcastCore.Instance?.CommandAuthority?.ShownTimes.Sent(FlightId, shown);
         }
 
         private FrameShown ShownMeta(in ShownFrame shown, UndrawnReason undrawn)
@@ -190,8 +193,8 @@ namespace Kerbcast
             meta.FromRecord = shown.FromRecord;
             meta.Undrawn = undrawn;
             meta.Restarts = shown.Restarts;
-            /* A black frame was drawn with no aim. */
-            if (!SupportsPan || undrawn != UndrawnReason.None) return meta;
+            /* A black frame was drawn with no aim, and a rig's aim is in its own state. */
+            if (!SupportsPan || undrawn != UndrawnReason.None || Rig != null) return meta;
             var aim = shown.Step == ShownStep.Present ? PresentAim : AimAtInstant(shown.Ut);
             meta.PanYaw = aim.Yaw;
             meta.PanPitch = aim.Pitch;

@@ -49,8 +49,9 @@ namespace Kerbcast.Api
 
         /**
          * <summary>
-         * The craft the feed's current aim names, whether or not any site knows it, following docking as the aim does.
-         * Zero with no aim or an aim that names no craft. Added in API 1.7, with <see cref="ApiFeature.ChosenCraft"/>.
+         * The craft the aim last set names, whether or not any site knows it, following docking as the aim does.
+         * Zero with no aim or an aim that names no craft. On a feed showing an earlier instant this is still the last
+         * aim's, though the picture follows the one that stood then. Added in API 1.7, with <see cref="ApiFeature.ChosenCraft"/>.
          * </summary>
          */
         public uint ChosenPersistentId { get; set; }
@@ -146,8 +147,25 @@ namespace Kerbcast.Api
          */
         public bool Restart { get; set; }
 
+        /**
+         * <summary>
+         * On a camera network, the vantage to show from until the shown instant reaches <see cref="SiteUntilUt"/>,
+         * by its site key (<see cref="NetworkVantageStatus.SiteKey"/>); null, the default, for the network's own
+         * choice. Use it when a clock steps back to an instant the network showed from another vantage than the one it
+         * would pick there afresh. It is dropped early, and the usual choice applies, once that vantage is not in the
+         * list or cannot see the craft at the instant shown. No minimum hold follows it. Sending the same site and
+         * instant again without <see cref="Restart"/> changes nothing, so one already over stays over; a clock without
+         * them ends it. Any other camera ignores it. Added in API 1.8, with <see cref="ApiFeature.CommandOrders"/>.
+         * </summary>
+         */
+        public string SiteKey { get; set; }
+
+        /** <summary>The shown instant (UT), not the game time, at which <see cref="SiteKey"/> ends. It must be a number when a site is given. Added in API 1.8.</summary> */
+        public double SiteUntilUt { get; set; } = double.NaN;
+
         public override string ToString() =>
-            $"ShownTime({ShownUt} at {AtUt}, rate={Rate}, notAfter={NotAfterUt}{(Restart ? ", restart" : "")})";
+            $"ShownTime({ShownUt} at {AtUt}, rate={Rate}, notAfter={NotAfterUt}{(Restart ? ", restart" : "")}"
+            + $"{(string.IsNullOrEmpty(SiteKey) ? "" : $", from {SiteKey} until {SiteUntilUt}")})";
     }
 
     /** <summary>One craft a command feed could watch.</summary> */

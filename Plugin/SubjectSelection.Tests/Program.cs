@@ -55,6 +55,18 @@ flight.Choose(3);
 flight.DropChoice();
 Check(flight.FollowActive, "dropping returns a flight feed to following the active craft");
 
+/* An aim set while the camera shows an instant before it. */
+var earlier = SubjectSelection.ActiveVessel();
+earlier.AimAt(5);
+earlier.Name(6);
+Check(earlier.NamedPersistentId == 6 && earlier.ChosenPersistentId == 5, "an aim set ahead of the instant shown is named but not watched yet");
+earlier.Watch(6);
+int watched = earlier.Version;
+earlier.Watch(6);
+Check(earlier.ChosenPersistentId == 6 && earlier.Version == watched, "and is watched once, when the instant reaches it");
+earlier.Watch(5);
+Check(earlier.NamedPersistentId == 6 && earlier.ChosenPersistentId == 5, "going back watches the earlier craft and still names the last");
+
 var counted = SubjectSelection.ActiveVessel();
 int v0 = counted.Version;
 counted.Choose(8);

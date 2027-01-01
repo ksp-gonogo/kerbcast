@@ -146,8 +146,25 @@ namespace Kerbcast
             _store = store;
         }
 
-        private IFixSource Now =>
-            _store.Capture(UnityEngine.Time.frameCount, Planetarium.GetUniversalTime()).Mode == WorldModelMode.Truth ? _truth : _model;
+        private double _knownAt = double.NaN;
+
+        /* Truth or the model as feeds read them now, or at the instant KnowAt names; the model, which then knows nothing, when no view was kept for it. */
+        private IFixSource Now
+        {
+            get
+            {
+                var view = _store.Capture(UnityEngine.Time.frameCount, Planetarium.GetUniversalTime());
+                if (!double.IsNaN(_knownAt)) return _store.TryViewAt(_knownAt, out var then) && then.Mode == WorldModelMode.Truth ? _truth : _model;
+                return view.Mode == WorldModelMode.Truth ? _truth : _model;
+            }
+        }
+
+        /* Answers as feeds knew the world at game time `ut` (ProviderFixSource.KnowAt); NaN for the present. */
+        public void KnowAt(double ut)
+        {
+            _knownAt = ut;
+            if (_model is ProviderFixSource model) model.KnowAt(ut);
+        }
 
         public bool KnowsWhatIsDrawn => Now.KnowsWhatIsDrawn;
         public bool ListsUnplacedByCareerRules => Now.ListsUnplacedByCareerRules;

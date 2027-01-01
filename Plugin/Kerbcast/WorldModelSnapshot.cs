@@ -69,12 +69,115 @@ namespace Kerbcast
         /* Alias chains longer than this are treated as a loop and stop. */
         private const int MaxAliasHops = 16;
 
-        private ModelRecord[] _records = new ModelRecord[16];
+        /*
+         * A record as stored: a place's numbers share ten slots, since no
+         * record has more than one kind of place, and the text and attitude
+         * sit in tables of their own. It holds no reference, so the garbage
+         * collector never scans the records of the many snapshots kept for
+         * earlier instants.
+         */
+        private struct Packed
+        {
+            public uint PersistentId;
+            public byte State;
+            public byte Kinematics;
+            public bool HasAcceleration;
+            public bool HasUncertainty;
+            public int BodyIndex;
+            /* The record's row in the text table. */
+            public int Text;
+            /* The record's row in the attitude table, -1 for none. */
+            public int Attitude;
+            public double ValidFromUt, ValidUntilUt;
+            /* A conic's elements and epoch, a state vector's UT, position, velocity and acceleration, or a surface point's latitude, longitude and altitude. */
+            public double P0, P1, P2, P3, P4, P5, P6, P7, P8, P9;
+            public double UncertaintyRadiusM, RateMps, AccelMps2, SpeedCapMps;
+            public double RadiusM;
+        }
+
+        private struct Attitude
+        {
+            public double Ut;
+            public Quatd Rotation;
+            public Vec3d AngularVelocity;
+        }
+
+        private struct TextRow
+        {
+            public string Name, Kind, RefusalCode, RefusalText;
+        }
+
+        /* A snapshot's text in the order published, one table for every kept snapshot in a row that says the same. */
+        internal sealed class TextTable
+        {
+            private TextRow[] _rows;
+            private int _count;
+            /* The store's kept views that read this table. Main thread. */
+            public int Views;
+
+            public TextTable(int capacity) => _rows = new TextRow[capacity];
+
+            public void Clear(int count)
+            {
+                if (_rows.Length < count) _rows = new TextRow[count];
+                else Array.Clear(_rows, 0, _rows.Length);
+                _count = count;
+            }
+
+            public void Set(int i, WorldModelRecord r) =>
+                _rows[i] = new TextRow { Name = r.Name, Kind = r.Kind, RefusalCode = r.RefusalCode, RefusalText = r.RefusalText };
+
+            public void Read(int i, ref ModelRecord r)
+            {
+                ref var t = ref _rows[i];
+                r.Name = t.Name;
+                r.Kind = t.Kind;
+                r.RefusalCode = t.RefusalCode;
+                r.RefusalText = t.RefusalText;
+            }
+
+            public bool Same(TextTable other)
+            {
+                if (_count != other._count) return false;
+                for (int i = 0; i < _count; i++)
+                    if (!SameLabels(i, other, i) || !string.Equals(_rows[i].RefusalText, other._rows[i].RefusalText, StringComparison.Ordinal)) return false;
+                return true;
+            }
+
+            /* The refusal text is left out: it may count seconds, where the code is stable. */
+            public bool SameLabels(int i, TextTable other, int j)
+            {
+                ref var a = ref _rows[i];
+                ref var b = ref other._rows[j];
+                return string.Equals(a.Name, b.Name, StringComparison.Ordinal) && string.Equals(a.Kind, b.Kind, StringComparison.Ordinal)
+                    && string.Equals(a.RefusalCode, b.RefusalCode, StringComparison.Ordinal);
+            }
+
+            /* Each string counted in full, though a publisher may share them. */
+            public long Bytes
+            {
+                get
+                {
+                    long n = 64 + 32L * _rows.Length;
+                    for (int i = 0; i < _count; i++)
+                        n += Of(_rows[i].Name) + Of(_rows[i].Kind) + Of(_rows[i].RefusalCode) + Of(_rows[i].RefusalText);
+                    return n;
+                }
+            }
+
+            private static long Of(string s) => string.IsNullOrEmpty(s) ? 0 : 32 + 2L * s.Length;
+        }
+
+        private static readonly Attitude[] NoAttitudes = new Attitude[0];
+
+        private Packed[] _records = new Packed[16];
         private int _count;
+        private TextTable _text = new TextTable(16);
+        private Attitude[] _attitudes = NoAttitudes;
         /* Each conic or state-vector record's path, built on first read on the
-           main thread and kept for the snapshot's life. */
-        private KeplerPath[] _paths = new KeplerPath[16];
-        private PathState[] _pathStates = new PathState[16];
+           main thread; null until one is read. */
+        private KeplerPath[] _paths;
+        private PathState[] _pathStates;
 
         private enum PathState : byte { NotBuilt, Built, Failed }
         private readonly Dictionary<string, int> _scopeIndex = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -95,6 +198,12 @@ namespace Kerbcast
 
         /* The thread the store captured this snapshot on, the only one that may fill its path cache. */
         public int ReaderThread = -1;
+
+        /* Held by the store's views of earlier instants, so never refilled: it goes to the GC once they let it go. Main thread. */
+        public bool Kept;
+
+        /* The store's frame counter when this snapshot was last handed out for an earlier instant, 0 once its paths are dropped. Main thread. */
+        public long LentAt;
 
         public IReadOnlyDictionary<string, string> Bindings => _bindings;
         public int ScopeCount => _scopeStart.Count;
@@ -118,8 +227,14 @@ namespace Kerbcast
             _bindings.Clear();
 
             var records = builder.Records;
-            if (_records.Length < records.Count) _records = new ModelRecord[Math.Max(records.Count, _records.Length * 2)];
+            if (_records.Length < records.Count) _records = new Packed[Math.Max(records.Count, _records.Length * 2)];
             _count = records.Count;
+            _text.Clear(_count);
+            int attitudes = 0;
+            for (int i = 0; i < records.Count; i++)
+                if (records[i].HasAttitude) attitudes++;
+            if (_attitudes.Length < attitudes) _attitudes = new Attitude[attitudes];
+            attitudes = 0;
             /* Scope may be called only once per key, so each scope's records are contiguous. */
             string scope = null;
             for (int i = 0; i < records.Count; i++)
@@ -133,20 +248,14 @@ namespace Kerbcast
                     _scopeCount.Add(0);
                 }
                 _scopeCount[_scopeCount.Count - 1]++;
-                _records[i] = Copy(r);
+                _text.Set(i, r);
+                _records[i] = Pack(r, i, r.HasAttitude ? attitudes : -1);
+                if (r.HasAttitude)
+                    _attitudes[attitudes++] = new Attitude { Ut = r.AttitudeUt, Rotation = r.Rotation, AngularVelocity = r.AngularVelocity };
             }
             for (int s = 0; s < _scopeStart.Count; s++)
                 Array.Sort(_records, _scopeStart[s], _scopeCount[s], ByPersistentId.Instance);
-            if (_paths.Length < _records.Length)
-            {
-                _paths = new KeplerPath[_records.Length];
-                _pathStates = new PathState[_records.Length];
-            }
-            for (int i = 0; i < _count; i++)
-            {
-                _records[i].Index = i;
-                _pathStates[i] = PathState.NotBuilt;
-            }
+            if (_pathStates != null) Array.Clear(_pathStates, 0, _pathStates.Length);
             foreach (var kv in builder.Bindings) _bindings[kv.Key] = kv.Value;
             foreach (var a in builder.Aliases) _aliases[a.Key] = a.Value;
         }
@@ -157,7 +266,7 @@ namespace Kerbcast
 
         public int CountIn(int scope) => scope >= 0 && scope < _scopeCount.Count ? _scopeCount[scope] : 0;
 
-        public ModelRecord RecordAt(int scope, int i) => _records[_scopeStart[scope] + i];
+        public ModelRecord RecordAt(int scope, int i) => Unpack(_scopeStart[scope] + i);
 
         public bool TryFind(int scope, uint persistentId, out ModelRecord record)
         {
@@ -170,7 +279,7 @@ namespace Kerbcast
                 uint pid = _records[mid].PersistentId;
                 if (pid == persistentId)
                 {
-                    record = _records[mid];
+                    record = Unpack(mid);
                     return true;
                 }
                 if (pid < persistentId) lo = mid + 1;
@@ -214,6 +323,11 @@ namespace Kerbcast
                 throw new InvalidOperationException("WorldModelSnapshot.TryPath: only the thread that captured the snapshot may read paths");
             int i = r.Index;
             if (i < 0 || i >= _count || _records[i].PersistentId != r.PersistentId) return false;
+            if (_paths == null || _paths.Length < _count)
+            {
+                _paths = new KeplerPath[_records.Length];
+                _pathStates = new PathState[_records.Length];
+            }
             if (_pathStates[i] == PathState.NotBuilt)
                 _pathStates[i] = BuildPath(r, body, out _paths[i]) ? PathState.Built : PathState.Failed;
             if (_pathStates[i] != PathState.Built) return false;
@@ -241,44 +355,236 @@ namespace Kerbcast
         public string ScopeForSite(string siteKey) =>
             siteKey != null && _bindings.TryGetValue(siteKey, out var scope) ? scope : null;
 
-        private static ModelRecord Copy(WorldModelRecord r) => new ModelRecord
+        /* Lets the path cache go; a later read builds the paths again. Main thread. */
+        public void DropPaths()
         {
-            PersistentId = r.PersistentId,
-            State = ToState(r.State),
-            Name = r.Name,
-            Kind = r.Kind,
-            RefusalCode = r.RefusalCode,
-            RefusalText = r.RefusalText,
-            Kinematics = r.Kinematics,
-            BodyIndex = r.BodyIndex,
-            ValidFromUt = r.ValidFromUt,
-            ValidUntilUt = r.ValidUntilUt,
-            Inclination = r.Inclination,
-            Eccentricity = r.Eccentricity,
-            SemiMajorAxis = r.SemiMajorAxis,
-            Lan = r.Lan,
-            ArgumentOfPeriapsis = r.ArgumentOfPeriapsis,
-            MeanAnomalyAtEpoch = r.MeanAnomalyAtEpoch,
-            Epoch = r.Epoch,
-            StateUt = r.StateUt,
-            Position = r.Position,
-            Velocity = r.Velocity,
-            HasAcceleration = r.HasAcceleration,
-            Acceleration = r.Acceleration,
-            Latitude = r.Latitude,
-            Longitude = r.Longitude,
-            Altitude = r.Altitude,
-            HasUncertainty = r.HasUncertainty,
-            UncertaintyRadiusM = r.UncertaintyRadiusM,
-            RateMps = r.RateMps,
-            AccelMps2 = r.AccelMps2,
-            SpeedCapMps = r.SpeedCapMps,
-            HasAttitude = r.HasAttitude,
-            AttitudeUt = r.AttitudeUt,
-            Rotation = r.Rotation,
-            AngularVelocity = r.AngularVelocity,
-            RadiusM = r.RadiusM,
-        };
+            _paths = null;
+            _pathStates = null;
+        }
+
+        /* Takes over the path cache of `old`, which drops it, when this snapshot has none. Main thread. */
+        public void TakePaths(WorldModelSnapshot old)
+        {
+            if (_paths == null && old._paths != null && old._paths.Length >= _count)
+            {
+                _paths = old._paths;
+                _pathStates = old._pathStates;
+                Array.Clear(_pathStates, 0, _pathStates.Length);
+            }
+            old.DropPaths();
+        }
+
+        internal TextTable Text => _text;
+
+        /* Reads the text from the table of `other` when it says the same, so the two hold one. Main thread, for a kept snapshot. */
+        public void ShareText(WorldModelSnapshot other)
+        {
+            if (!ReferenceEquals(_text, other._text) && _text.Same(other._text)) _text = other._text;
+        }
+
+        /* What the snapshot holds in memory, its text table and path cache apart. */
+        public long Bytes =>
+            1024 + 160L * _records.Length + 64L * _attitudes.Length + 64L * (_scopeIndex.Count + _bindings.Count) + 40L * _aliases.Count;
+
+        /* A craft this far, in metres, from where an earlier record leads was corrected rather than flown. */
+        private const double JumpM = 250.0;
+        /* Added for a state vector, as a part of how far the craft went. */
+        private const double JumpPart = 0.02;
+        /* Stands in for the radius of a body not known, large so that a surface point is taken to have moved far. */
+        private const double UnknownRadiusM = 1e7;
+
+        /*
+         * Whether this snapshot can answer in place of `next`, a later one
+         * that held until `untilUt`: both know the same craft, in the same
+         * states and under the same labels, from the same sites, and only
+         * where the craft are has moved on. A record here that would end
+         * before the one in `next` cannot stand in for it. `bodyOf` gives a
+         * body by its index, null when none can be asked.
+         */
+        public bool StandsInFor(WorldModelSnapshot next, double untilUt, Func<int, KinematicsBody> bodyOf)
+        {
+            int bodyIndex = -1;
+            var body = default(KinematicsBody);
+            if (Epoch != next.Epoch || _count != next._count || _scopeStart.Count != next._scopeStart.Count
+                || !Same(_bindings, next._bindings) || !Same(_aliases, next._aliases)) return false;
+            foreach (var kv in _scopeIndex)
+            {
+                int other = next.ScopeOf(kv.Key);
+                if (other < 0 || _scopeCount[kv.Value] != next._scopeCount[other]) return false;
+                int a = _scopeStart[kv.Value], b = next._scopeStart[other];
+                for (int i = 0, n = _scopeCount[kv.Value]; i < n; i++)
+                {
+                    ref var r = ref _records[a + i];
+                    ref var later = ref next._records[b + i];
+                    if (bodyOf != null && r.State == (byte)CraftFixState.Positioned && r.BodyIndex != bodyIndex)
+                    {
+                        bodyIndex = r.BodyIndex;
+                        body = bodyOf(bodyIndex);
+                    }
+                    if (!Drifted(r, later, untilUt, body) || !_text.SameLabels(r.Text, next._text, later.Text)) return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool Drifted(in Packed a, in Packed b, double untilUt, in KinematicsBody body)
+        {
+            if (a.PersistentId != b.PersistentId || a.State != b.State || a.Kinematics != b.Kinematics || a.BodyIndex != b.BodyIndex
+                || a.HasAcceleration != b.HasAcceleration || a.HasUncertainty != b.HasUncertainty || a.Attitude < 0 != b.Attitude < 0) return false;
+            if (double.IsNaN(a.RadiusM) != double.IsNaN(b.RadiusM) || Math.Abs(a.RadiusM - b.RadiusM) > 0.1 * a.RadiusM) return false;
+            if (a.State != (byte)CraftFixState.Positioned) return true;
+            if (a.ValidFromUt > b.ValidFromUt || a.ValidUntilUt < Math.Min(b.ValidUntilUt, untilUt)) return false;
+            switch ((KinematicsKind)a.Kinematics)
+            {
+                case KinematicsKind.Conic:
+                    return SamePath(a, b, untilUt, body.Mu);
+                case KinematicsKind.StateVector:
+                    /* However it is pushed, a craft flown from one state to the next covers close to its mean velocity times the time between. */
+                    double half = 0.5 * (b.P0 - a.P0);
+                    double wx = half * (a.P4 + b.P4), wy = half * (a.P5 + b.P5), wz = half * (a.P6 + b.P6);
+                    double ox = b.P1 - a.P1 - wx, oy = b.P2 - a.P2 - wy, oz = b.P3 - a.P3 - wz;
+                    double allowed = JumpM + JumpPart * Math.Sqrt(wx * wx + wy * wy + wz * wz);
+                    return ox * ox + oy * oy + oz * oz <= allowed * allowed;
+                case KinematicsKind.Surface:
+                    double radius = (body.Known ? body.Radius : UnknownRadiusM) + Math.Max(a.P2, b.P2);
+                    double north = (b.P0 - a.P0) * Kinematics.Deg2Rad * radius;
+                    double east = Math.IEEERemainder(b.P1 - a.P1, 360.0) * Kinematics.Deg2Rad * radius * Math.Cos(a.P0 * Kinematics.Deg2Rad);
+                    double up = b.P2 - a.P2;
+                    return north * north + east * east + up * up <= JumpM * JumpM;
+                default:
+                    return true;
+            }
+        }
+
+        /*
+         * Whether two conics put the craft within JumpM of each other from
+         * the later record's start to `untilUt`. Places are compared, not
+         * elements: on a near-circular or level orbit the angles swing widely
+         * while the craft stays put.
+         */
+        private static bool SamePath(in Packed a, in Packed b, double untilUt, double mu)
+        {
+            if (a.P0 == b.P0 && a.P1 == b.P1 && a.P2 == b.P2 && a.P3 == b.P3 && a.P4 == b.P4 && a.P5 == b.P5 && a.P6 == b.P6) return true;
+            double from = b.ValidFromUt;
+            if (!KeplerPath.TryFromElements(a.P0, a.P1, a.P2, a.P3, a.P4, a.P5, a.P6, mu, out var pa) || !pa.TryAt(from, out var ra, out var va)
+                || !KeplerPath.TryFromElements(b.P0, b.P1, b.P2, b.P3, b.P4, b.P5, b.P6, mu, out var pb) || !pb.TryAt(from, out var rb, out var vb)) return false;
+            return (rb - ra).Magnitude + (vb - va).Magnitude * Math.Max(0.0, untilUt - from) <= JumpM;
+        }
+
+        private static bool Same<TKey, TValue>(Dictionary<TKey, TValue> a, Dictionary<TKey, TValue> b)
+        {
+            if (a.Count != b.Count) return false;
+            foreach (var kv in a)
+                if (!b.TryGetValue(kv.Key, out var v) || !EqualityComparer<TValue>.Default.Equals(v, kv.Value)) return false;
+            return true;
+        }
+
+        private static Packed Pack(WorldModelRecord r, int text, int attitude)
+        {
+            var p = new Packed
+            {
+                PersistentId = r.PersistentId,
+                State = (byte)ToState(r.State),
+                Kinematics = (byte)r.Kinematics,
+                HasAcceleration = r.HasAcceleration,
+                HasUncertainty = r.HasUncertainty,
+                BodyIndex = r.BodyIndex,
+                Text = text,
+                Attitude = attitude,
+                ValidFromUt = r.ValidFromUt,
+                ValidUntilUt = r.ValidUntilUt,
+                UncertaintyRadiusM = r.UncertaintyRadiusM,
+                RateMps = r.RateMps,
+                AccelMps2 = r.AccelMps2,
+                SpeedCapMps = r.SpeedCapMps,
+                RadiusM = r.RadiusM,
+            };
+            switch (r.Kinematics)
+            {
+                case KinematicsKind.Conic:
+                    p.P0 = r.Inclination;
+                    p.P1 = r.Eccentricity;
+                    p.P2 = r.SemiMajorAxis;
+                    p.P3 = r.Lan;
+                    p.P4 = r.ArgumentOfPeriapsis;
+                    p.P5 = r.MeanAnomalyAtEpoch;
+                    p.P6 = r.Epoch;
+                    break;
+                case KinematicsKind.StateVector:
+                    p.P0 = r.StateUt;
+                    p.P1 = r.Position.X;
+                    p.P2 = r.Position.Y;
+                    p.P3 = r.Position.Z;
+                    p.P4 = r.Velocity.X;
+                    p.P5 = r.Velocity.Y;
+                    p.P6 = r.Velocity.Z;
+                    p.P7 = r.Acceleration.X;
+                    p.P8 = r.Acceleration.Y;
+                    p.P9 = r.Acceleration.Z;
+                    break;
+                case KinematicsKind.Surface:
+                    p.P0 = r.Latitude;
+                    p.P1 = r.Longitude;
+                    p.P2 = r.Altitude;
+                    break;
+            }
+            return p;
+        }
+
+        private ModelRecord Unpack(int i)
+        {
+            ref var p = ref _records[i];
+            var r = new ModelRecord
+            {
+                Index = i,
+                PersistentId = p.PersistentId,
+                State = (CraftFixState)p.State,
+                Kinematics = (KinematicsKind)p.Kinematics,
+                HasAcceleration = p.HasAcceleration,
+                HasUncertainty = p.HasUncertainty,
+                BodyIndex = p.BodyIndex,
+                ValidFromUt = p.ValidFromUt,
+                ValidUntilUt = p.ValidUntilUt,
+                UncertaintyRadiusM = p.UncertaintyRadiusM,
+                RateMps = p.RateMps,
+                AccelMps2 = p.AccelMps2,
+                SpeedCapMps = p.SpeedCapMps,
+                RadiusM = p.RadiusM,
+            };
+            switch (r.Kinematics)
+            {
+                case KinematicsKind.Conic:
+                    r.Inclination = p.P0;
+                    r.Eccentricity = p.P1;
+                    r.SemiMajorAxis = p.P2;
+                    r.Lan = p.P3;
+                    r.ArgumentOfPeriapsis = p.P4;
+                    r.MeanAnomalyAtEpoch = p.P5;
+                    r.Epoch = p.P6;
+                    break;
+                case KinematicsKind.StateVector:
+                    r.StateUt = p.P0;
+                    r.Position = new Vec3d(p.P1, p.P2, p.P3);
+                    r.Velocity = new Vec3d(p.P4, p.P5, p.P6);
+                    r.Acceleration = new Vec3d(p.P7, p.P8, p.P9);
+                    break;
+                case KinematicsKind.Surface:
+                    r.Latitude = p.P0;
+                    r.Longitude = p.P1;
+                    r.Altitude = p.P2;
+                    break;
+            }
+            _text.Read(p.Text, ref r);
+            if (p.Attitude >= 0)
+            {
+                ref var a = ref _attitudes[p.Attitude];
+                r.HasAttitude = true;
+                r.AttitudeUt = a.Ut;
+                r.Rotation = a.Rotation;
+                r.AngularVelocity = a.AngularVelocity;
+            }
+            return r;
+        }
 
         private static CraftFixState ToState(Api.CraftFixState s)
         {
@@ -291,10 +597,10 @@ namespace Kerbcast
             }
         }
 
-        private sealed class ByPersistentId : IComparer<ModelRecord>
+        private sealed class ByPersistentId : IComparer<Packed>
         {
             public static readonly ByPersistentId Instance = new ByPersistentId();
-            public int Compare(ModelRecord a, ModelRecord b) => a.PersistentId.CompareTo(b.PersistentId);
+            public int Compare(Packed a, Packed b) => a.PersistentId.CompareTo(b.PersistentId);
         }
     }
 

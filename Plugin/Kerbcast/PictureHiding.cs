@@ -243,7 +243,12 @@ namespace Kerbcast
             _hiddenPids.Clear();
             _sceneDraws.Clear();
             _loose.Clear();
-            /* A recorded instant is drawn apart from the scene, so there is nothing to hide; what is remembered between present frames stays. */
+            /* A recorded instant drawn apart from the scene has nothing to hide; what is remembered between present frames stays. */
+            if (_pass.ShowsPastInScene)
+            {
+                HideAllLoaded();
+                return;
+            }
             if (_pass.ShowsPast) return;
             double? c = LightTime.LightSpeed;
             if (!c.HasValue)
@@ -300,6 +305,31 @@ namespace Kerbcast
             /* Noted on every decision, rendered or not, so a craft hidden on a frame this camera skips still lingers. */
             _lingering.Note(_hiddenPids);
             DecideLoose(from, spread, c.Value);
+        }
+
+        /*
+         * A recorded instant drawn through the live scene: nothing there is as
+         * it was then, so every loaded craft and loose object is hidden and
+         * the craft are drawn from the history. The craft the lens rides is
+         * the scene's, so it is drawn by neither. The hysteresis and the
+         * lingering craft, which the present reads, are left as they were.
+         */
+        private void HideAllLoaded()
+        {
+            if (_pass.TryLens(out var lens) && lens.Rides != 0) _sceneDraws.Add(lens.Rides);
+            var loaded = FlightGlobals.VesselsLoaded;
+            if (loaded != null)
+                for (int i = 0; i < loaded.Count; i++)
+                {
+                    var v = loaded[i];
+                    if (v == null) continue;
+                    _hidden.Add(v);
+                    _hiddenPids.Add(v.persistentId);
+                }
+            var objects = LooseWorld.Objects();
+            if (objects != null)
+                for (int i = 0; i < objects.Count; i++)
+                    if (objects[i] != null) _loose.Add(objects[i]);
         }
 
         private void DecideLoose(DVec3 from, double spread, double c)

@@ -242,5 +242,57 @@ VantageInput Seeing(double rangeM, double elevationDeg, double sunElevationDeg, 
         && line.Contains("fromScore=-1.23") && line.Contains("toScore=-2.50") && line.Contains("UT=1234.50"), "one line names from, to, why and the scores");
 }
 
+// An earlier instant the camera shows.
+{
+    var t = NetworkTuning.Default;
+    var ok = new[] { VantageState.Ok, VantageState.Ok };
+    var sw = new NetworkSwitch();
+    sw.CutTo(0, 1000, 500);
+    /* At 900, vantage 0 stood behind the ground and 1 had the best view. */
+    var then = new[] { VantageState.BelowHorizon, VantageState.Ok };
+    var fresh = new NetworkSwitch();
+    var p = fresh.Decide(then, new[] { 0.0, -1.0 }, 2, -1, false, null, 900, 501, t);
+    Check(p.Cuts && p.Index == 1 && p.Reason == CutReason.Start, "a jump to an earlier instant picks afresh the vantage with the best view then");
+    p = fresh.Decide(ok, new[] { -1.0, -2.0 }, 2, -1, false, null, 900, 501, t);
+    Check(p.Index == 0 && p.Reason == CutReason.Start, "from every vantage that could see then, by its score then, not where the camera stands now");
+    fresh.CutTo(1, 900, 501);
+    p = fresh.Decide(ok, new[] { 0.0, -1.0 }, 2, -1, false, null, 905, 502, t);
+    Check(!p.Cuts, "as the instant runs on the normal hold applies");
+    p = fresh.Decide(then, new[] { 0.0, -3.0 }, 2, -1, false, null, 906, 503, t);
+    Check(!p.Cuts, "and the current one stays while it could see then");
+    p = sw.Decide(then, new[] { 0.0, -1.0 }, 2, -1, false, null, 900, 501, t);
+    Check(p.Index == 1 && p.Reason == CutReason.Lost, "a vantage that could not see then is left at once, held or not");
+}
+
+// The site the host's clock asks for.
+{
+    var t = NetworkTuning.Default;
+    var ok = new[] { VantageState.Ok, VantageState.Ok };
+    var keys = new[] { "far", "near" };
+    Check(NetworkMath.SeeingAt("near", keys, ok, 2) == 1 && NetworkMath.SeeingAt("gone", keys, ok, 2) == -1
+        && NetworkMath.SeeingAt("near", keys, new[] { VantageState.Ok, VantageState.Occluded }, 2) == -1, "an asked site counts only while it is in the list and sees the craft");
+    var far = new[] { 2.0, 0.0 };
+    var sw = new NetworkSwitch();
+    var p = sw.Decide(ok, far, 2, -1, false, null, 900, 500, t, 1);
+    Check(p.Index == 1 && p.Reason == CutReason.Asked, "a fresh start stands at the asked vantage though another sees better");
+    sw.CutTo(1, 900, 500);
+    Check(!sw.Decide(ok, far, 2, -1, false, null, 950, 550, t, 1).Cuts && !sw.NoView, "and stays there past the hold");
+    p = sw.Decide(ok, far, 2, -1, false, null, 950.5, 550.5, t);
+    Check(p.Index == 0 && p.Reason == CutReason.Better, "once it is over the better one is taken at once");
+
+    sw = new NetworkSwitch();
+    sw.Decide(ok, far, 2, -1, false, null, 900, 500, t, 1);
+    sw.CutTo(1, 900, 500);
+    p = sw.Decide(ok, far, 2, -1, false, null, 901, 500.5, t);
+    Check(p.Index == 0, "with no minimum hold for it, even moments after the start");
+    sw.CutTo(0, 901, 500.5);
+    Check(!sw.Decide(ok, new[] { 0.0, 2.0 }, 2, -1, false, null, 905, 502, t).Cuts, "and the cut that follows holds as any does");
+    sw = new NetworkSwitch();
+    sw.Decide(ok, far, 2, -1, false, null, 900, 500, t, 1);
+    sw.CutTo(1, 900, 500);
+    p = sw.Decide(new[] { VantageState.Ok, VantageState.Occluded }, far, 2, -1, false, null, 905, 502, t);
+    Check(p.Index == 0 && p.Reason == CutReason.Lost, "an asked vantage that loses the craft is left as any is");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

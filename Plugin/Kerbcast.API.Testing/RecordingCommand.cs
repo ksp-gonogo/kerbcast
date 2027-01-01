@@ -476,6 +476,7 @@ namespace Kerbcast.Api.Testing
             return NetworkResult.Ok;
         }
 
+        /** <summary>Removes the network at once, clock or not: this double keeps no game time for one to play out in.</summary> */
         public NetworkResult DestroyNetworkCamera(uint flightId, string owner)
         {
             kc.Enter("DestroyNetworkCamera", ApiFeature.NetworkCameras);
@@ -630,12 +631,14 @@ namespace Kerbcast.Api.Testing
                 return ShownTimeResult.Ok;
             }
             if (!Vec3d.Finite(shown.AtUt) || !Vec3d.Finite(shown.ShownUt) || !NotNegative(shown.Rate)
-                || double.IsNaN(shown.NotAfterUt) || double.IsNegativeInfinity(shown.NotAfterUt))
+                || double.IsNaN(shown.NotAfterUt) || double.IsNegativeInfinity(shown.NotAfterUt)
+                || (!string.IsNullOrEmpty(shown.SiteKey) && double.IsNaN(shown.SiteUntilUt)))
                 return ShownTimeResult.BadNumber;
             if (LightSpeed == null) return ShownTimeResult.NoLightSpeed;
             shownTimes[flightId] = new ShownTime
             {
                 AtUt = shown.AtUt, ShownUt = shown.ShownUt, Rate = shown.Rate, NotAfterUt = shown.NotAfterUt, Restart = shown.Restart,
+                SiteKey = shown.SiteKey, SiteUntilUt = shown.SiteUntilUt,
             };
             return ShownTimeResult.Ok;
         }
@@ -646,7 +649,7 @@ namespace Kerbcast.Api.Testing
             kc.Record($"DrawableAt {flightId} {ut}");
             if (double.IsNaN(ut) || !TakesShownTime(flightId, out _)) return UndrawnReason.Unknown;
             var view = kc.Cameras.Peek(flightId);
-            if (view.Kind == CameraKind.Part && ut > view.PartEndUt) return UndrawnReason.PartAbsent;
+            if (view != null && view.Kind == CameraKind.Part && ut > view.PartEndUt) return UndrawnReason.PartAbsent;
             if (LightSpeed == null) return UndrawnReason.NoLightSpeed;
             return DrawableJudge?.Invoke(flightId, ut) ?? UndrawnReason.None;
         }
@@ -667,7 +670,10 @@ namespace Kerbcast.Api.Testing
         bool TakesShownTime(uint flightId, out ShownTimeResult refusal)
         {
             refusal = ShownTimeResult.Ok;
-            if (feeds.Exists(f => f.FlightId == flightId)) refusal = ShownTimeResult.NotSupported;
+            if (feeds.Exists(f => f.FlightId == flightId))
+            {
+                if (!kc.Supports(ApiFeature.CommandShownTime)) refusal = ShownTimeResult.NotSupported;
+            }
             else
             {
                 var view = kc.Cameras.Peek(flightId);

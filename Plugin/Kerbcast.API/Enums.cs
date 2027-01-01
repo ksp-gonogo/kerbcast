@@ -53,6 +53,27 @@ namespace Kerbcast.Api
         CrewStill = 14,
         /** <summary><see cref="CommandFeed.ChosenPersistentId"/>. Added in API 1.7.</summary> */
         ChosenCraft = 15,
+        /**
+         * <summary>
+         * <see cref="ICommand.SetShownTime"/> and <see cref="ICommand.DrawableAt"/> on a command feed, camera networks
+         * included. Such a feed then shows the instant as it was seen from its site then: which vantage of a network is
+         * on air is chosen afresh for that instant, a vantage on a craft stands where the craft was, its aim reads the
+         * world model as it was known then, and every frame says which instant it shows and from which site. Without it
+         * a command feed answers <see cref="ShownTimeResult.NotSupported"/>. Added in API 1.8.
+         * </summary>
+         */
+        CommandShownTime = 16,
+        /**
+         * <summary>
+         * A command feed's orders are kept by time. At an earlier instant it follows the aim, and a camera network the
+         * vantages and options, that stood then (see <see cref="ICommand.SetShownTime"/>); a network removed while it
+         * shows an earlier instant plays on until its clock reaches the removal
+         * (<see cref="ICommand.DestroyNetworkCamera"/>); and a clock may say which vantage to start from
+         * (<see cref="ShownTime.SiteKey"/>). Without it an earlier instant is shown by the orders of now. Added in
+         * API 1.8.
+         * </summary>
+         */
+        CommandOrders = 17,
     }
 
     public enum CameraKind

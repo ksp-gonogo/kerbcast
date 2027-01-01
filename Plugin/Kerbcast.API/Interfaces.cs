@@ -226,6 +226,14 @@ namespace Kerbcast.Api
          */
         bool SetLightSpeed(string owner, double? metresPerSecond);
 
+        /**
+         * <summary>
+         * Points a command feed, or returns it to its default craft with null. An aim that is taken stands from the
+         * present game time, its framing margin with it: a feed showing an earlier instant (<see cref="SetShownTime"/>)
+         * turns to it when its clock reaches that time. While the lock is held only its owner may aim, and the call is
+         * a heartbeat. A network being played out after its removal takes none (<see cref="AimResult.NotCommandFeed"/>).
+         * </summary>
+         */
         AimResult SetAim(uint flightId, Aim aim, string owner);
 
         IReadOnlyList<CommandFeed> Feeds();
@@ -261,13 +269,24 @@ namespace Kerbcast.Api
          * <summary>
          * Replaces a network camera's vantages, and its options unless <paramref name="options"/> is null. A vantage
          * kept in the list keeps its place; if the camera's current vantage is removed it cuts on its next pass. Only
-         * the mod that made it may replace them, unless it was made under no name. The
+         * the mod that made it may replace them, unless it was made under no name. Like an aim, a list stands from
+         * the present game time, and a network showing an earlier instant changes to it when its clock reaches that. The
          * lock applies as for <see cref="CreateNetworkCamera"/>.
          * </summary>
          */
         NetworkResult SetNetworkVantages(uint flightId, IReadOnlyList<NetworkVantage> vantages, NetworkOptions options, string owner);
 
-        /** <summary>Removes a network camera, built or not; its feed ends. Only the mod that made it may, unless it was made under no name. The lock applies as for <see cref="CreateNetworkCamera"/>.</summary> */
+        /**
+         * <summary>
+         * Removes a network camera, built or not; its feed ends. Only the mod that made it may, unless it was made under
+         * no name. The lock applies as for <see cref="CreateNetworkCamera"/>. One showing an earlier instant while
+         * <see cref="KeepHistory"/> is asked for plays on (with <see cref="ApiFeature.CommandOrders"/>): it takes no
+         * aim, list or second removal (NotCommandFeed), but stays in <see cref="Feeds"/> and keeps its clock until the
+         * instant shown reaches the removal, KeepHistory's seconds have passed since, the clock is set to the present,
+         * the lock is taken or released, or the scene changes. Then its feed ends. It never shows the present again.
+         * A saved network the player deletes does the same.
+         * </summary>
+         */
         NetworkResult DestroyNetworkCamera(uint flightId, string owner);
 
         /** <summary>Every vantage of a network camera as its last pass scored them, in list order; empty when it is no network camera or not built yet.</summary> */
@@ -345,6 +364,23 @@ namespace Kerbcast.Api
          * <see cref="KeepHistory"/> a kerbal camera stays listed and served after its kerbal leaves the scene, goes out
          * or dies, for KeepHistory's seconds and through scene changes; given no instant it then shows what the record
          * says of the present. A clock that reaches the present shows the live portrait again.
+         *
+         * A command feed, camera networks included, takes a clock too where <see cref="ApiFeature.CommandShownTime"/> is
+         * supported. It then aims, zooms and chooses its vantage as it would have at that instant: a network's vantage is
+         * chosen afresh for the instant by the usual rule, a vantage on a craft stands where the record has the craft, and
+         * under a world model the aim reads the snapshot the feeds read at that instant. With
+         * <see cref="ApiFeature.CommandOrders"/> it follows the aim, and a network the vantages and options, that stood
+         * at the instant, and turns to the next when the clock reaches the time that was given; before the first one
+         * given it follows that one. Orders are kept as far back as the record reaches, up to 16384 aims and as many
+         * lists for each camera; an instant before the oldest of a longer run is black with
+         * <see cref="UndrawnReason.NoRecord"/>. They last through scene changes for the
+         * default camera and saved networks, and are not kept with the game: after a restart the first order is the one
+         * standing then. Going back in game time forgets what was ordered after. With no world model, an earlier aim
+         * at a craft that has since been recovered or destroyed shows no craft. With no world model, an earlier aim at
+         * a craft that has since docked shows the place of the craft it joined. The view eases from one instant
+         * to the next as it does in the present, and starts afresh, as on a cut, after a restart or a jump in the instant.
+         * Frames carry the instant and the site they were seen from; they carry no anchors, whose places are the
+         * present's. An instant whose world model or lens was not kept is black with <see cref="UndrawnReason.NoRecord"/>.
          * </summary>
          */
         ShownTimeResult SetShownTime(uint flightId, ShownTime shown, string owner);
@@ -366,6 +402,10 @@ namespace Kerbcast.Api
          * <see cref="UndrawnReason.NoLightSpeed"/>. The answer holds for now only: NoStill turns to None once a portrait
          * taken at or before that instant is kept, so for a past instant it rarely does, and a later instant can give
          * another reason.
+         * For a command feed, where <see cref="ApiFeature.CommandShownTime"/> is supported: None for the present and for
+         * an instant it could show, otherwise <see cref="UndrawnReason.NoLightSpeed"/> or
+         * <see cref="UndrawnReason.NoRecord"/>, when the light history, its kept aims or lists, the world model as it was
+         * read then, or the place of the craft its lens rides does not reach that instant. A network answers for the vantage it stands at now.
          * </summary>
          */
         UndrawnReason DrawableAt(uint flightId, double ut);

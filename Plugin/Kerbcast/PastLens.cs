@@ -174,6 +174,29 @@ namespace Kerbcast
             return true;
         }
 
+        /*
+         * Where a past picture puts body `body` as it stood at `at`: the lens's
+         * body is drawn where it is now, at `lensCentre`, and everything keeps
+         * the place it had about that body at `shown`, turned with the picture.
+         * `at` is `shown`, or the earlier instant light left the body. `tree`
+         * is in the present world's axes. False when an offset cannot be read.
+         */
+        public static bool BodyCentre<TB>(ref TB tree, int body, int lensBody, DVec3 lensCentre, DQuat bodyTurn, double shown, double at, out DVec3 centre)
+            where TB : IBodyTree
+        {
+            centre = lensCentre;
+            if (body == lensBody) return true;
+            int frame = PastInstant.CommonAncestor(ref tree, lensBody, body);
+            if (frame < 0 || !PastInstant.TryAbout(ref tree, body, frame, at, out var then)
+                || !PastInstant.TryAbout(ref tree, lensBody, frame, shown, out var lens)) return false;
+            centre = lensCentre + bodyTurn.Rotate(then - lens);
+            return !double.IsNaN(centre.Magnitude);
+        }
+
+        /* How far a past picture turns a body from where it points now, as a rotation vector: `seconds` of its own `spin` (negative for the past), then the picture's turn. */
+        public static DVec3 BodySpun(DQuat bodyTurn, DVec3 spin, double seconds) =>
+            DQuat.RotationVector(DQuat.Identity, (bodyTurn * DQuat.FromRotationVector(spin * seconds)).Normalized);
+
         /* Whether a sphere of `radiusM` about `centre` stands between `eye` and a point far off at `target`. */
         public static bool Behind(DVec3 eye, DVec3 target, DVec3 centre, double radiusM)
         {

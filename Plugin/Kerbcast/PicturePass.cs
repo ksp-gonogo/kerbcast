@@ -8,6 +8,98 @@ using Debug = UnityEngine.Debug;
 
 namespace Kerbcast
 {
+    /* Every body as a light-time solve in the present world's axes reads it: on its orbit, or for an earlier instant from the history's own track where it left that orbit. */
+    internal struct SceneBodies : IBodyTree
+    {
+        private KeplerBodyTree _kepler;
+        private bool _recorded;
+        private DQuat _toWorld;
+
+        public static SceneBodies At(bool then)
+        {
+            bool recorded = then && LightHistoryHost.History.BodiesOffKepler > 0;
+            return new SceneBodies { _kepler = KeplerBodyTree.World, _recorded = recorded, _toWorld = recorded ? PictureLens.PresentToWorld : DQuat.Identity };
+        }
+
+        public CelestialBody Body(int index) => _kepler.Body(index);
+
+        public bool TryParent(int body, out int parent) => _kepler.TryParent(body, out parent);
+
+        public bool TryOffset(int body, double ut, out DVec3 offset)
+        {
+            if (!_recorded || !LightHistoryHost.History.TryBodyStateAt(body, ut, out var state)) return _kepler.TryOffset(body, ut, out offset);
+            offset = _toWorld.Rotate(state.Position);
+            return true;
+        }
+    }
+
+    /*
+     * Where things stand in the picture of an earlier instant, for what reads
+     * them beside the picture (an aim, a sight line, a vantage's score): the
+     * lens's body where it is now and every other body where it was about it,
+     * as BodiesFor draws them. A place read about a body is carried with that
+     * body, so a craft at a moon stays at that moon.
+     */
+    internal struct BodiesThen
+    {
+        public CelestialBody Lens { get; private set; }
+        public double Ut { get; private set; }
+        /* How the picture is turned about Lens (PastLens.BodyTurn). */
+        public DQuat Turn { get; private set; }
+        private double _now;
+        private SceneBodies _tree;
+
+        public static BodiesThen About(CelestialBody lens, double present, double ut) => new BodiesThen
+        {
+            Lens = lens, Ut = ut, _now = present, Turn = PicturePass.TurnOf(lens, present, ut), _tree = SceneBodies.At(true),
+        };
+
+        public bool Valid => Lens != null;
+
+        /* Body `b`'s centre as it stood at `at`. */
+        public bool TryCentre(CelestialBody b, double at, out DVec3 centre)
+        {
+            centre = default;
+            return Valid && b != null
+                && PastLens.BodyCentre(ref _tree, b.flightGlobalsIndex, Lens.flightGlobalsIndex, Centre(Lens), Turn, Ut, at, out centre);
+        }
+
+        /* A place read at `at` as `world`, about body `b` where that stands now. */
+        public bool TryPlace(CelestialBody b, DVec3 world, double at, out DVec3 placed)
+        {
+            placed = default;
+            if (!TryCentre(b, at, out var centre)) return false;
+            placed = centre + Turn.Rotate(world - Centre(b));
+            return true;
+        }
+
+        /* The lens at `station` in the picture, from body `frame`'s centre at the instant, in the present world's axes a light-time solve runs in; NaN when that cannot be read. */
+        public DVec3 LensFrom(CelestialBody frame, DVec3 station)
+        {
+            if (!PastInstant.TryAbout(ref _tree, Lens.flightGlobalsIndex, frame.flightGlobalsIndex, Ut, out var about))
+                return new DVec3(double.NaN, double.NaN, double.NaN);
+            return about + Turn.Conjugate.Rotate(station - Centre(Lens));
+        }
+
+        /* The inverse: a place solved at `about` from `frame`'s centre, in the picture. */
+        public bool TryFrom(CelestialBody frame, DVec3 about, out DVec3 placed)
+        {
+            bool ok = TryCentre(frame, Ut, out var centre);
+            placed = centre + Turn.Rotate(about);
+            return ok;
+        }
+
+        /* How far body `b` is turned at `at` from where it points now, as a rotation vector. */
+        public DVec3 SpunBack(CelestialBody b, double at)
+        {
+            if (!b.rotates) return default;
+            var spin = CommandCameraOcclusion.Spin(b);
+            return b == Lens ? spin * (at - Ut) : PastLens.BodySpun(Turn, spin, at - _now);
+        }
+
+        private static DVec3 Centre(CelestialBody b) => new DVec3(b.position.x, b.position.y, b.position.z);
+    }
+
     /* Where a lens stands for one render UT, as the picture solves light times from it. */
     internal struct PictureLens
     {
@@ -23,6 +115,8 @@ namespace Kerbcast
         public uint Rides;
         /* The lens shows the instant Ut from the history rather than the present. */
         public bool Past;
+        /* A past lens drawn through the camera's own layers in the live scene, as a command camera's is, rather than by layers of its own apart from it: every loaded craft is hidden and drawn from the history instead. */
+        public bool InScene;
         /* The render UT, for a past lens. */
         public double NowUt;
         /* How a past picture is turned about Body to line up with it as it stands now (PastLens.BodyTurn). */
@@ -52,6 +146,15 @@ namespace Kerbcast
             Key = OwnKey(flightId), Ut = ut, NowUt = now, Past = true, Body = body, Point = point,
             BodyTurn = bodyTurn, _pastToWorld = PastLens.PastToWorld(PresentToWorld, bodyTurn),
         };
+
+        /* A lens at world position `point`, riding craft `rides` (0 for none), showing the recorded instant `ut` through the live scene's layers (InScene). */
+        public static PictureLens InSceneAt(uint flightId, double ut, double now, CelestialBody body, DQuat bodyTurn, DVec3 point, uint rides)
+        {
+            var lens = AtPast(flightId, ut, now, body, bodyTurn, point);
+            lens.InScene = true;
+            lens.Rides = rides;
+            return lens;
+        }
 
         /* A lens that shares its solves with nobody, keyed apart from every craft. */
         public static long OwnKey(uint flightId) => -1L - flightId;
@@ -274,12 +377,19 @@ namespace Kerbcast
 
         public void Dispose() => _standIns.Dispose();
 
-        /* A rig that solves its own lens places it, for every read this frame. */
+        /* A rig that solves its own lens places it, for every read this frame. A past one stands on no recorded craft of its own. */
         public void Place(PictureLens lens)
         {
             _lens = lens;
             _lensFrame = Time.frameCount;
             LastRides = lens.Rides;
+            if (lens.Past)
+            {
+                _own = default;
+                _pastGround = false;
+                _pastLook = DQuat.Identity;
+                _pastAltitude = lens.Body != null ? (lens.Point - ToD(lens.Body.position)).Magnitude - lens.Body.Radius : 0;
+            }
             _hider.LensPlaced();
         }
 
@@ -291,8 +401,12 @@ namespace Kerbcast
         private double _pastAltitude;
         private bool _pastGround;
 
-        /* Whether this frame shows a recorded instant (PlacePast). */
+        /* Whether this frame shows a recorded instant (PlacePast, or a rig's past lens). */
         internal bool ShowsPast => _lens.Past && _lensFrame == Time.frameCount;
+        /* Whether that instant is drawn through the live scene's layers (PictureLens.InScene). */
+        internal bool ShowsPastInScene => ShowsPast && _lens.InScene;
+        /* Whether it is drawn by layers apart from the live scene (PastLayers), the lens standing on its own recorded craft. */
+        private bool ShowsPastApart => ShowsPast && !_lens.InScene;
         internal uint OwnPid => ShowsPast ? _own.Pid : 0;
         /* The instant the past lens shows, NaN while it shows none. */
         internal double LensUt => ShowsPast ? _lens.Ut : double.NaN;
@@ -300,7 +414,7 @@ namespace Kerbcast
         /* Whether the recorded instant placed needs its body's real ground drawn round the lens (PastLens.Ground). */
         internal bool NeedsGround => ShowsPast && _pastGround;
         /* From the past lens to the farthest its own craft could reach then. */
-        internal double OwnReachM => ShowsPast ? (_own.World - _lens.Point).Magnitude + _own.SizeM : 0;
+        internal double OwnReachM => ShowsPast && _own.Pid != 0 ? (_own.World - _lens.Point).Magnitude + _own.SizeM : 0;
         internal CelestialBody LensBody => _lens.Body;
         internal DVec3 LensPoint => _lens.Point;
         internal DQuat LensLook => _pastLook;
@@ -308,7 +422,7 @@ namespace Kerbcast
         /* Which way this camera's picture looks: along its live camera, or as the past lens does. */
         internal void Axes(Camera view, out DVec3 forward, out DVec3 up)
         {
-            if (ShowsPast)
+            if (ShowsPastApart)
             {
                 forward = _pastLook.Rotate(new DVec3(0, 0, 1));
                 up = _pastLook.Rotate(new DVec3(0, 1, 0));
@@ -366,7 +480,24 @@ namespace Kerbcast
         public static Vector3d InBody(CelestialBody body, DVec3 offset) =>
             body.GetRelSurfacePosition(body.position + new Vector3d(offset.X, offset.Y, offset.Z));
 
-        private static DQuat TurnOf(CelestialBody body, double now, double ut) =>
+        /* Craft `pid` at `ut` from the history, about the body it was about then as that body stands now, in the present world's axes; false with no record. */
+        internal static bool TryRecordedCraft(uint pid, double ut, out DVec3 world, out CelestialBody body)
+        {
+            world = default;
+            body = null;
+            var bodies = FlightGlobals.Bodies;
+            if (pid == 0 || bodies == null || !LightHistoryHost.History.TryStateAt(pid, ut, out var state)) return false;
+            body = state.Body >= 0 && state.Body < bodies.Count ? bodies[state.Body] : null;
+            if (body == null) return false;
+            world = ToD(body.position) + PictureLens.PresentToWorld.Rotate(state.Position);
+            return true;
+        }
+
+        /* The earliest instant the history can draw. */
+        internal static double RecordFloorUt => LightHistoryHost.History.FloorUt;
+
+        /* How a picture of instant `ut` is turned about `body` to line up with it at `now` (PastLens.BodyTurn). */
+        internal static DQuat TurnOf(CelestialBody body, double now, double ut) =>
             PastLens.BodyTurn(body.rotates ? ToD(body.angularVelocity) : default, now, ut);
 
         /*
@@ -505,13 +636,15 @@ namespace Kerbcast
         public void BeforeScaledLayer()
         {
             if (_scaledDepth++ > 0) return;
-            if (!ShowsPast) _water.Sky(_eye());
+            if (!ShowsPastApart) _water.Sky(_eye());
             var bodies = FlightGlobals.Bodies;
             LogBodyLight(bodies);
             double? c = LightTime.LightSpeed;
             if (bodies == null || !BodyLight.Applies(c.HasValue, KerbcastSettings.PlanetPhases) || !TryFrameLens(out var lens)) return;
             var plan = c.HasValue ? BodiesFor(lens, c.Value) : null;
-            if (lens.Past) ShiftTo(lens, bodies);
+            /* A past lens in the live scene is where the camera stands, so scaled space stays centred as stock has it and the shells take their centres as in the present. */
+            bool apart = lens.Past && !lens.InScene;
+            if (apart) ShiftTo(lens, bodies);
             for (int i = 0; i < bodies.Count; i++)
             {
                 var b = bodies[i];
@@ -555,7 +688,7 @@ namespace Kerbcast
                     for (int h = held; h < _coronas.Count; h++) _coronas[h].Transform.SetPositionAndRotation(_coronas[h].WorldPosition, _coronas[h].World);
                 }
                 /* A past lens's shift gives every shell its centre itself. */
-                if (!placed || lens.Past) continue;
+                if (!placed || apart) continue;
                 /* AtmosphereFromGround gave its shader the shell's centre in LateUpdate, before the move. */
                 var afg = b.afg != null ? b.afg.GetComponent<Renderer>() : null;
                 if (afg != null)
@@ -569,7 +702,7 @@ namespace Kerbcast
                 }
             }
             LightBodies(bodies, plan, lens);
-            if (lens.Past) FollowShift(lens);
+            if (apart) FollowShift(lens);
         }
 
         private void ShiftTo(PictureLens lens, List<CelestialBody> bodies)
@@ -1016,9 +1149,10 @@ namespace Kerbcast
          * far plane stretched to a subject, or a telescope on a craft at a
          * planet would keep that planet at the present for as long as it
          * looked at the craft. A past lens draws nothing at the present: its
-         * ground is its own (IPastGround).
+         * ground is its own (IPastGround), or for one in the live scene its
+         * own body's alone, which stands where it is now.
          */
-        private bool KeepsPresent(CelestialBody b, PictureLens lens) => !lens.Past && TerrainLocal(b, lens.Point);
+        private bool KeepsPresent(CelestialBody b, PictureLens lens) => (!lens.Past || (lens.InScene && b == lens.Body)) && TerrainLocal(b, lens.Point);
 
         /* Whether terrain of `b` is built and `eye` sees it as stock does (FarTerrain.SeenAsStock), so the local layers draw that body's ground. */
         public bool TerrainLocal(CelestialBody b, DVec3 eye)
@@ -1073,6 +1207,13 @@ namespace Kerbcast
             if (plan.TryDrawn(b.flightGlobalsIndex, out centre, out dt)) return true;
             plan.TrySpin(b.flightGlobalsIndex, out dt);
             return false;
+        }
+
+        /* How far this camera draws body `b` turned from where it points now, as a rotation vector, with `dt` as TryDrawnBody gave it. */
+        internal DVec3 DrawnTurn(CelestialBody b, double dt)
+        {
+            var spin = CommandCameraOcclusion.Spin(b);
+            return ShowsPast && b != _lens.Body && b.rotates ? PastLens.BodySpun(_lens.BodyTurn, spin, dt + _lens.Ut - _lens.Now) : spin * dt;
         }
 
         /*
@@ -1169,8 +1310,9 @@ namespace Kerbcast
                 var pqs = b.pqsController;
                 double distance = (lens.Point - ToD(b.position)).Magnitude;
                 double stockTo = pqs != null && pqs.isActive ? StockTerrainTo(pqs) : double.PositiveInfinity;
+                /* Another body's terrain is where that body is now, which a recorded instant never shows. */
                 bool off = pqs != null && pqs.isActive
-                    && FarTerrain.LeftOut(distance, Math.Max(b.Radius, pqs.radiusMax), native, reach, distance - b.Radius, stockTo);
+                    && ((ShowsPastInScene && b != lens.Body) || FarTerrain.LeftOut(distance, Math.Max(b.Radius, pqs.radiusMax), native, reach, distance - b.Radius, stockTo));
                 NoteFarTerrain(b, off, distance, native, reach, stockTo);
                 if (!off) continue;
                 SwitchOff(pqs);

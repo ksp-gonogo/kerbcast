@@ -178,11 +178,11 @@ namespace Kerbcast
         public uint VantagePersistentId;
         /* The station's in-game name, or StationNodeName when it has none. */
         public string DisplayName;
-        /* The aim SetCommandAim last applied; null for the default. */
+        /* The aim SetCommandAim last applied, whatever instant the feed shows; null for the default. */
         public CommandAim Aim;
         /* Vessel.persistentId of the feed's subject; 0 for none, or while the site does not know the craft. */
         public uint SubjectPersistentId;
-        /* The craft the aim names, known to the site or not; 0 with no aim or an aim that names none. */
+        /* The craft that aim names, known to the site or not; 0 with no aim or an aim that names none. */
         public uint ChosenPersistentId;
         /* Station to that craft in metres; NaN when either cannot be placed. */
         public double RangeM;
@@ -236,7 +236,12 @@ namespace Kerbcast
 
         public CommandAuthority()
         {
-            WorldModel = new WorldModelStore(UnityEngine.Debug.Log, Sites.Replace) { Running = () => Api.KerbcastApi.Instance != null };
+            WorldModel = new WorldModelStore(UnityEngine.Debug.Log, Sites.Replace)
+            {
+                Running = () => Api.KerbcastApi.Instance != null,
+                KeepS = () => LightHistoryHost.History.HorizonS,
+                BodyOf = i => KinematicsWorld.Now().Of(i),
+            };
             if (KerbcastSettings.EnableTelemetry) WorldModel.FillMeter = Telemetry.WorldModelFill;
             Lock = new CommandLock(WorldModel, UnityEngine.Debug.Log);
         }

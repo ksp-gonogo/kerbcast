@@ -91,7 +91,16 @@ namespace Kerbcast
         }
 
         private readonly NetworkWiring _w;
+        /* The vantages in force at the instant shown, and every one a list still kept was set with. */
         private readonly List<Entry> _entries = new List<Entry>();
+        private readonly MemberLists<NetworkOrder, Entry> _members = new MemberLists<NetworkOrder, Entry>(e => e.Asked);
+        /* The list last set and its vantages, in force or not. */
+        private NetworkOrder _given;
+        private List<Entry> _givenEntries = new List<Entry>();
+        private NetworkOrder _standing;
+        private readonly List<NetworkOrder> _keptOrders = new List<NetworkOrder>();
+        /* The site the host's clock asked for at the last step, null for none. */
+        private string _siteAsked;
         private NetworkSwitch _switch = new NetworkSwitch();
         private NetworkTuning _tuning;
         private readonly VantageState[] _states = new VantageState[NetworkMath.MaxVantages];
@@ -121,7 +130,6 @@ namespace Kerbcast
         {
             _w = wiring;
             Rename(name);
-            _tuning = tuning;
             SetVantages(vantages, tuning);
         }
 
@@ -173,35 +181,62 @@ namespace Kerbcast
          * Replaces the list. A vantage already in it (by site key) keeps its
          * place, skyline and forecast; the camera stays where it is when its
          * vantage survives, and cuts on the next pass when it does not. The
-         * hold carries on across the change.
+         * hold carries on across the change. A camera showing an earlier
+         * instant changes when its clock reaches now.
          */
         public void SetVantages(IList<NetworkVantageSpec> vantages, NetworkTuning tuning)
         {
-            _tuning = tuning;
-            Entry current = _switch.Current >= 0 && _switch.Current < _entries.Count ? _entries[_switch.Current] : null;
-            var next = new List<Entry>(vantages.Count);
-            _fallback = -1;
-            for (int i = 0; i < vantages.Count && next.Count < NetworkMath.MaxVantages; i++)
+            _given = CommandOrders.Lists.Give(_w.FlightId, new NetworkOrder(vantages, tuning), CommandOrders.Now);
+            var given = _given;
+            _givenEntries = _members.Replace(given, given.Asked, _givenEntries, i => NewEntry(given.Specs[i], given.Specs[i].Key));
+            foreach (var e in _givenEntries)
             {
-                var spec = vantages[i];
-                string key = spec.Key;
-                string asked = spec.Vantage.ToString();
-                Entry e = null;
-                for (int j = 0; j < _entries.Count && e == null; j++)
-                    if (_entries[j].Asked == asked && !next.Contains(_entries[j])) e = _entries[j];
-                if (e == null) e = NewEntry(spec, key);
-                else if (e.GaveUp)
-                {
-                    /* Sent again, so the place may exist now. */
-                    e.GaveUp = false;
-                    e.Attempts = 0;
-                    e.LoggedPending = false;
-                    e.NextAttemptAt = float.MinValue;
-                }
+                if (!e.GaveUp) continue;
+                /* Sent again, so the place may exist now. */
+                e.GaveUp = false;
+                e.Attempts = 0;
+                e.LoggedPending = false;
+                e.NextAttemptAt = float.MinValue;
+            }
+            /* The first list stands whatever the instant, so the camera has somewhere to be built. */
+            if (_standing == null || !ShowsEarlier) Stand(_given);
+            else Prune();
+        }
+
+        private bool ShowsEarlier => _w.Authority.ShownTimes.TryShown(_w.FlightId, Planetarium.GetUniversalTime(), out _);
+
+        /* Lets go of every list no instant can need, and its vantages with it. */
+        private void Prune()
+        {
+            CommandOrders.Lists.Kept(_w.FlightId, _keptOrders);
+            _keptOrders.Add(_given);
+            _keptOrders.Add(_standing);
+            _members.Keep(new HashSet<NetworkOrder>(_keptOrders));
+            _keptOrders.Clear();
+        }
+
+        /* Puts the list that stood at the instant shown in force, NaN for the one last set. */
+        private void TakeOrder(double shownUt)
+        {
+            var order = _given;
+            if (!double.IsNaN(shownUt) && CommandOrders.Lists.TryAt(_w.FlightId, shownUt, out var then, out _)) order = then;
+            if (!ReferenceEquals(order, _standing)) Stand(order);
+        }
+
+        private void Stand(NetworkOrder order)
+        {
+            _standing = order;
+            _tuning = order.Tuning;
+            Entry current = _switch.Current >= 0 && _switch.Current < _entries.Count ? _entries[_switch.Current] : null;
+            var next = _members.Of(order, order.Asked, _entries, _givenEntries, i => NewEntry(order.Specs[i], order.Specs[i].Key));
+            _fallback = -1;
+            for (int i = 0; i < next.Count; i++)
+            {
+                var spec = order.Specs[i];
+                var e = next[i];
                 e.Spec = spec;
-                e.Label = e.Site != null ? NetworkMath.Label(spec.Label, e.Site.DisplayName, e.Site.NodeName) : NetworkMath.Label(spec.Label, null, key);
-                if (spec.Fallback && _fallback < 0) _fallback = next.Count;
-                next.Add(e);
+                e.Label = LabelOf(e);
+                if (spec.Fallback && _fallback < 0) _fallback = i;
             }
             _entries.Clear();
             _entries.AddRange(next);
@@ -214,10 +249,13 @@ namespace Kerbcast
             _switch.Renumber(current != null ? _entries.IndexOf(current) : -1);
             if (current != null && _switch.Current >= 0) _relabel = true;
             _force = true;
+            Prune();
             Debug.Log($"{Tag} cam={_w.FlightId} network '{Name}' vantages: {Describe()} hold={_tuning.MinHoldUt:F1}s/{_tuning.MinHoldRealSeconds:F1}s real margin={_tuning.MarginStops:F2} stops");
         }
 
         private bool _relabel;
+
+        private static string LabelOf(Entry e) => NetworkMath.Label(e.Spec.Label, e.Site?.DisplayName, e.Site != null ? e.Site.NodeName : e.Key);
 
         private Entry NewEntry(NetworkVantageSpec spec, string key)
         {
@@ -229,6 +267,7 @@ namespace Kerbcast
                 Occlusion = new CommandCameraOcclusion(_w.TerrainSamples, _w.FlightId),
                 NextAttemptAt = float.MinValue,
             };
+            e.Label = LabelOf(e);
             e.Forecast = new CommandCameraForecast(e.Occlusion);
             var store = _w.Authority.WorldModel;
             /* A scoring source never records its craft into the selection the picture reads: only the feed's own source does. */
@@ -249,12 +288,14 @@ namespace Kerbcast
             return sb.ToString();
         }
 
-        /* Resolves every vantage due for another try. */
+        /* Resolves every vantage due for another try. At an earlier instant that is those not in force too: a craft just added may be gone by the instant that shows it. */
         private void Resolve(float now)
         {
-            for (int i = 0; i < _entries.Count; i++)
+            IReadOnlyList<Entry> due = _entries;
+            if (ShowsEarlier) due = _members.All;
+            for (int i = 0; i < due.Count; i++)
             {
-                var e = _entries[i];
+                var e = due[i];
                 if (e.Site != null || e.GaveUp || now < e.NextAttemptAt) continue;
                 if (e.Attempts == 0) e.FirstAttemptAt = now;
                 e.Attempts++;
@@ -270,7 +311,7 @@ namespace Kerbcast
                 if (e.Site != null)
                 {
                     e.Key = e.Site.NodeName;
-                    e.Label = NetworkMath.Label(e.Spec.Label, e.Site.DisplayName, e.Site.NodeName);
+                    e.Label = LabelOf(e);
                     e.FovMin = _w.FovMin(e.Site);
                     e.Lens = _w.Lens(e.Site);
                     Debug.Log($"{Tag} cam={_w.FlightId} network vantage '{e.Label}' resolved: {e.Site}"
@@ -301,6 +342,22 @@ namespace Kerbcast
         public void Step(CommandCameraRig rig, bool force)
         {
             float now = Time.realtimeSinceStartup;
+            if (rig.TakeFresh())
+            {
+                /* The instant the camera shows jumped: the vantage is picked afresh for it, as for a new camera. */
+                _switch = new NetworkSwitch();
+                _force = true;
+            }
+            /* At an earlier instant the camera shows, every vantage is placed, gated and scored as it stood then. */
+            double shownUt = rig.ShownUt;
+            bool shown = !double.IsNaN(shownUt);
+            TakeOrder(shownUt);
+            string site = shown ? _w.Authority.ShownTimes.SiteAt(_w.FlightId, shownUt) : null;
+            if (!string.Equals(site, _siteAsked, StringComparison.Ordinal))
+            {
+                _siteAsked = site;
+                _force = true;
+            }
             if (!force && !_force && now - _passAt < NetworkMath.PassRealSeconds) return;
             /*
              * A flight scene builds its cameras before its first physics tick,
@@ -324,14 +381,15 @@ namespace Kerbcast
             _force = false;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             Resolve(now);
-            double ut = Planetarium.GetUniversalTime();
+            double present = Planetarium.GetUniversalTime();
+            double ut = shown ? shownUt : present;
             int count = _entries.Count;
-            Score(ut, count);
+            Score(ut, count, shown ? present : double.NaN);
 
-            /* The camera may stand somewhere the list no longer has; it counts as current only while it does. */
+            /* The camera may stand somewhere the list no longer has; it counts as current only while it does. An earlier instant has no forecast, whose motions are the present's. */
             int current = _switch.Current;
             bool lossSoon = false;
-            if (current >= 0 && current < count && _states[current] == VantageState.Ok)
+            if (!shown && current >= 0 && current < count && _states[current] == VantageState.Ok)
             {
                 double warp = Math.Max(1.0, TimeWarp.CurrentRate);
                 lossSoon = LosesSight(_entries[current], ut, Math.Min(NetworkMath.LossLeadRealSeconds * warp, NetworkMath.ForecastMaxUt),
@@ -343,14 +401,22 @@ namespace Kerbcast
                         _clearAhead[i] = i != current && _states[i] == VantageState.Ok && !LosesSight(_entries[i], ut, hold, NetworkMath.HoldSamples);
                 }
             }
-            var pick = _switch.Decide(_states, _scores, count, _fallback, lossSoon, lossSoon ? _clearAhead : null, ut, now, _tuning);
+            int asked = site != null ? NetworkMath.SeeingAt(site, _keys, _states, count) : -1;
+            if (site != null && asked < 0)
+            {
+                _w.Authority.ShownTimes.EndSite(_w.FlightId);
+                _siteAsked = null;
+                Debug.Log($"{Tag} cam={_w.FlightId} UT={ut:F2} event=network-site-dropped site='{site}'");
+            }
+            var pick = _switch.Decide(_states, _scores, count, _fallback, lossSoon, lossSoon ? _clearAhead : null, ut, now, _tuning, asked);
             if (pick.Cuts)
             {
-                Debug.Log(NetworkMath.CutLine(_w.FlightId, ut, pick, current, _labels, _keys, _states, _scores, count));
+                Debug.Log(NetworkMath.CutLine(_w.FlightId, ut, pick, current, _labels, _keys, _states, _scores, count)
+                    + (shown ? $" shown=yes presentUT={present:F2}" : ""));
                 _switch.CutTo(pick.Index, ut, now);
                 var e = _entries[pick.Index];
                 /* At the start too, so the rig uses the skyline this pass already built for its site. */
-                if (e.Site != rig.Site || pick.Reason == CutReason.Start) rig.Resite(e.Site, e.Occlusion, e.Forecast, e.FovMin, e.Lens, e.Label);
+                if (e.Site != rig.Site || pick.Reason == CutReason.Start || (pick.Reason == CutReason.Asked && current < 0)) rig.Resite(e.Site, e.Occlusion, e.Forecast, e.FovMin, e.Lens, e.Label);
                 else rig.Relabel(e.Label);
                 _relabel = false;
             }
@@ -374,8 +440,8 @@ namespace Kerbcast
         /* No vantage can stand in, so the feed blanks rather than show the craft from a place it may not be seen from. */
         public bool NothingPlaceable => _entries.Count == 0 || _switch.NothingPlaceable;
 
-        /* Gates and scores every vantage from what its own site knows, into _states, _scores, _labels and _keys. */
-        private void Score(double ut, int count)
+        /* Gates and scores every vantage from what its own site knows, into _states, _scores, _labels and _keys; at an earlier instant `ut` when `present` is set. */
+        private void Score(double ut, int count, double present)
         {
             var rules = GameStationRules.Now();
             bool gated = CommandCameraTargets.Gated();
@@ -388,27 +454,44 @@ namespace Kerbcast
                 var e = _entries[i];
                 _labels[i] = e.Label;
                 _keys[i] = e.Key;
-                var input = Gather(e, ut, rules, maxRange, over, sun);
+                var input = Gather(e, ut, present, rules, maxRange, over, sun);
                 _states[i] = NetworkMath.Gate(input);
                 _scores[i] = _states[i] == VantageState.Ok ? NetworkMath.Score(input, daylight) : double.NaN;
                 _occluders[i] = _states[i] == VantageState.Occluded ? input.Occluder : null;
             }
         }
 
-        private VantageInput Gather(Entry e, double ut, GameStationRules rules, double maxRange, OpticsKnobs over, CelestialBody sun)
+        private VantageInput Gather(Entry e, double ut, double present, GameStationRules rules, double maxRange, OpticsKnobs over, CelestialBody sun)
         {
             var v = new VantageInput();
             var site = e.Site;
+            bool shown = !double.IsNaN(present);
             v.Resolved = site != null;
             if (site == null) return v;
             v.Disabled = !site.StationEnabled(rules);
-            v.Gone = site.VantageGone;
+            /* A craft lost since still stood where the record has it at an earlier instant. */
+            v.Gone = site.VantageGone && !shown;
             if (v.Disabled || v.Gone) return v;
             /* Placed before the craft is read, so a lens with no position never scores as one standing on the craft. */
-            v.Placed = Station(site, ut, out var station, out var body);
+            BodiesThen then = default;
+            v.Placed = shown ? StationThen(site, ut, present, out var station, out var body, out then) : Station(site, ut, out station, out body);
             if (!v.Placed) return v;
-            var fix = e.Known.Subject(ut);
-            uint subject = e.Known.SubjectPersistentId;
+            var feed = e.Known as FeedFixSource;
+            if (shown && feed != null) feed.KnowAt(ut);
+            CraftFix fix;
+            uint subject;
+            try
+            {
+                fix = e.Known.Subject(ut);
+                subject = e.Known.SubjectPersistentId;
+                /* Truth knows a craft only as it is now: the history has where it was then. */
+                if (shown && e.Known.KnowsWhatIsDrawn && subject != 0) fix = SubjectThen(fix, subject, ut);
+                if (shown) fix = CommandCameraRig.InPicture(then, fix, ut);
+            }
+            finally
+            {
+                if (shown && feed != null) feed.KnowAt(double.NaN);
+            }
             v.IsSubject = site.HasVantage && subject != 0 && site.VantagePersistentId == subject;
             v.HasSubject = subject != 0;
             if (v.IsSubject || !v.HasSubject) return v;
@@ -421,8 +504,10 @@ namespace Kerbcast
             var bodyPos = ToD(body.position);
             var up = (station - bodyPos).Normalized;
             double radius = double.IsNaN(fix.RadiusM) ? CommandCameraMath.NominalCraftRadiusM : fix.RadiusM;
-            e.Occlusion.UseSite(site);
-            string occluder = e.Occlusion.FindOccluder(station, target, out _, radius);
+            e.Occlusion.UseSite(site, shown ? body : null);
+            string occluder = shown
+                ? e.Occlusion.FindOccluderThen(then, station, target, out _, radius)
+                : e.Occlusion.FindOccluder(station, target, out _, radius);
             if (occluder != null)
             {
                 if (occluder == body.bodyName) v.BelowHorizon = true;
@@ -436,7 +521,9 @@ namespace Kerbcast
             double sunElev = double.NaN;
             if (sun != null && sun != body)
             {
-                var toSun = (ToD(sun.position) - station).Normalized;
+                var sunAt = ToD(sun.position);
+                if (shown && then.TryCentre(sun, ut, out var sunThen)) sunAt = sunThen;
+                var toSun = (sunAt - station).Normalized;
                 sunElev = Math.Asin(Math.Max(-1.0, Math.Min(1.0, DVec3.Dot(toSun, up)))) * 180.0 / Math.PI;
             }
             var knobs = over.Over(_w.ScoreKnobs(site));
@@ -450,6 +537,33 @@ namespace Kerbcast
                 SunElevationDeg = sunElev,
             };
             return v;
+        }
+
+        /* The lens's world position at the earlier instant `ut`, in the picture of it drawn at `present`, and the bodies of that picture: a site on the ground where it stands, a craft where the history has it. */
+        private static bool StationThen(CommandCameraSite site, double ut, double present, out DVec3 station, out CelestialBody body, out BodiesThen then)
+        {
+            then = default;
+            if (!site.HasVantage)
+            {
+                if (!Station(site, ut, out station, out body)) return false;
+                then = BodiesThen.About(body, present, ut);
+                return true;
+            }
+            station = default;
+            if (!CommandCameraRig.TryCraftThen(site.VantagePersistentId, ut, out var at, out body)) return false;
+            then = BodiesThen.About(body, present, ut);
+            return then.TryPlace(body, at, ut, out station);
+        }
+
+        /* Truth's subject at the earlier instant `ut`, where the history has it about its body then. */
+        private static CraftFix SubjectThen(CraftFix fix, uint pid, double ut)
+        {
+            bool found = CommandCameraRig.TryCraftThen(pid, ut, out var at, out var body);
+            fix.State = found ? CraftFixState.Positioned : CraftFixState.Listed;
+            fix.World = at;
+            fix.Body = body;
+            fix.Live = false;
+            return fix;
         }
 
         /* The lens's world position now and the body it stands on or orbits. */
@@ -496,10 +610,10 @@ namespace Kerbcast
             return false;
         }
 
-        /* Every vantage's site key, resolved or as its vantage names it. */
+        /* The site key of every vantage in the list last set, resolved or as its vantage names it. */
         public void SiteKeys(List<string> into)
         {
-            for (int i = 0; i < _entries.Count; i++) into.Add(_entries[i].Key);
+            foreach (var e in _givenEntries) into.Add(e.Key);
         }
 
         /* Every vantage as the last pass left it. */
@@ -538,12 +652,16 @@ namespace Kerbcast
         /* A merge moves every craft vantage that rode the merged craft; the rig moves the current one too, which is the same site. */
         private void OnMerged(uint oldPid, uint newPid)
         {
-            for (int i = 0; i < _entries.Count; i++)
-            {
-                var site = _entries[i].Site;
-                if (site != null && site.HasVantage && site.FollowMerge(oldPid, newPid))
-                    Debug.Log($"{Tag} cam={_w.FlightId} network vantage '{_entries[i].Label}' merged: persistentId={oldPid} -> {newPid}");
-            }
+            FollowMerge(_entries, oldPid, newPid);
+            /* The list last set when another is in force; a vantage in both has moved already. */
+            if (!ReferenceEquals(_standing, _given)) FollowMerge(_givenEntries, oldPid, newPid);
+        }
+
+        private void FollowMerge(List<Entry> entries, uint oldPid, uint newPid)
+        {
+            foreach (var e in entries)
+                if (e.Site != null && e.Site.HasVantage && e.Site.FollowMerge(oldPid, newPid))
+                    Debug.Log($"{Tag} cam={_w.FlightId} network vantage '{e.Label}' merged: persistentId={oldPid} -> {newPid}");
         }
 
         public void Dispose()

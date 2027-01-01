@@ -305,6 +305,11 @@ finally { Directory.Delete(signalDir, true); }
     Check(del.Ok && removed.Slot == 1 && set.Find("n2") == null, "a delete removes the network");
     var again = set.Save(One(Save()), newId, out _, out var freshNet);
     Check(again.Ok && freshNet.Slot == 3, "a deleted slot is not handed out again straight away");
+    {
+        var busy = new SavedNetworkSet { InUse = id => id == CameraId.NetworkWireId(0) || id == CameraId.NetworkWireId(2) };
+        busy.Save(One(Save()), () => "b1", out _, out var b1);
+        Check(b1 != null && b1.Slot == 1, "a slot whose camera still plays out is not handed out");
+    }
 
     var skippedCfg = new List<string>();
     string cfg = set.ToCfg();

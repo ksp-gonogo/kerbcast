@@ -240,6 +240,7 @@ namespace Kerbcast
         private void Awake()
         {
             VesselIdentity.EnsureHooked();
+            CommandOrders.SceneStarted(LightHistoryHost.CurrentGameIdentity());
             _atSpaceCenter = HighLogic.LoadedScene == GameScenes.SPACECENTER;
             if (_atSpaceCenter)
             {
@@ -669,7 +670,7 @@ namespace Kerbcast
 
         internal IReadOnlyCollection<uint> CameraFlightIds() => new HashSet<uint>(_cameras.Select(c => c.FlightId));
 
-        /* Forgets a created command camera and disposes it if built. False for
+        /* Forgets a created command camera and disposes it if built, at once. False for
            the default camera or an unknown id. */
         internal bool DestroyCommandCamera(uint flightId)
         {
@@ -797,6 +798,8 @@ namespace Kerbcast
         private void OnVesselPersistentIdChanged(uint oldPid, uint newPid)
         {
             Anchors.Merged(oldPid, newPid);
+            double now = CommandOrders.Now;
+            if (!double.IsNaN(now) && !VesselIdentity.IsClash(oldPid, newPid)) CommandOrders.Merges.Note(oldPid, newPid, now);
         }
 
         /* A reservation starts the scene locked for its owner, with every craft
@@ -908,6 +911,8 @@ namespace Kerbcast
                         Debug.LogWarning($"[Kerbcast][CMDCAM] client request {r.Id}: cam={r.FlightId} is a saved network; deleting the network ends it");
                     else if (_commandProvider.IsHostNetwork(r.FlightId))
                         Debug.LogWarning($"[Kerbcast][CMDCAM] client request {r.Id}: cam={r.FlightId} is a network a mod made; only it can remove it");
+                    else if (_commandProvider.IsPlayingOut(r.FlightId))
+                        Debug.LogWarning($"[Kerbcast][CMDCAM] client request {r.Id}: cam={r.FlightId} is a deleted network, which ends by itself");
                     else if (!DestroyCommandCamera(r.FlightId))
                         Debug.LogWarning($"[Kerbcast][CMDCAM] client request {r.Id}: cam={r.FlightId} is not a created command camera; nothing destroyed");
                     return;
@@ -998,6 +1003,7 @@ namespace Kerbcast
         private void LateUpdate()
         {
             FrameClockMs = s_frameClock.Elapsed.TotalMilliseconds;
+            CommandOrders.Settle();
             EndPictureCostFrame();
             /* The library loaded but its render-thread GL setup failed, so every
                readback errors and feeds would stay empty. Shut down exactly as
@@ -1034,6 +1040,7 @@ namespace Kerbcast
             MaybeApplyCommandRequests();
             _networks?.Tick(this);
             DropLostVantages();
+            EndDeletedNetworks();
             TendKept();
             TendGround();
             TendWarmup();

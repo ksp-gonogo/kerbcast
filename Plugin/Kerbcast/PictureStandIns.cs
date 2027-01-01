@@ -91,8 +91,10 @@ namespace Kerbcast
             /* A past picture draws its own craft first, then whatever the history has; what is loaded now does not come into it. */
             _pass.Axes(cam, out var ahead, out var up);
             _view = CullView.Of(past ? _pass.LensPoint : ToD(t.position), ahead, up, cam.fieldOfView, aspect, rows);
-            if (past) _candidates.Add(_pass.OwnPid);
-            else
+            /* A past lens in the live scene stands on no recorded craft of its own. */
+            bool hasOwn = past && _pass.OwnPid != 0;
+            if (hasOwn) _candidates.Add(_pass.OwnPid);
+            if (!past)
             {
                 for (int i = 0; i < hidden.Count; i++)
                     if (!rigDraws.Draws(hidden[i])) _candidates.Add(hidden[i]);
@@ -124,7 +126,7 @@ namespace Kerbcast
                     continue;
                 }
                 /* Two ids can be one craft then: one that came off another since is still part of it. */
-                bool own = past && i == 0;
+                bool own = hasOwn && i == 0;
                 if (past)
                 {
                     if (!_drawnIds.Add(seen.Pid)) continue;
@@ -184,7 +186,7 @@ namespace Kerbcast
                 if (c.Own) ownModel = true;
             }
             StandInCost.Prepared(t1 - t0, Stopwatch.GetTimestamp() - t1, _candidates.Count - fromHidden, culled, _drawn.Count, unplaced, offView, unseen);
-            return !past || ownModel;
+            return !hasOwn || ownModel;
         }
 
         private const float SkipLogEveryS = 20f;

@@ -62,7 +62,16 @@ namespace Kerbcast
         /* An aim's craft, 0 when it names none: remembered, and chosen if it differs from the choice. */
         public void AimAt(uint persistentId)
         {
-            NamedPersistentId = persistentId;
+            Name(persistentId);
+            Watch(persistentId);
+        }
+
+        /* The last aim's craft, without watching it yet: the camera shows an instant before that aim. */
+        public void Name(uint persistentId) => NamedPersistentId = persistentId;
+
+        /* Watches the craft of the aim in force at the instant shown, which the last aim need not name. */
+        public void Watch(uint persistentId)
+        {
             if (persistentId != ChosenPersistentId) Choose(persistentId);
         }
 

@@ -87,6 +87,7 @@ namespace Kerbcast
                 return 0;
             }
             uint flightId = NextFlightId(taken);
+            CommandOrders.Forget(flightId);
             var feed = new Feed(this, vantage, name, token, flightId);
             if (aim != null) feed.SetAim(aim, aimOrbit);
             _feeds.Add(feed);
@@ -103,6 +104,7 @@ namespace Kerbcast
             error = NetworkInvalid(vantages, tuning);
             if (error != null) return 0;
             uint flightId = NextFlightId(taken);
+            CommandOrders.Forget(flightId);
             var feed = new Feed(this, null, name, "", flightId, new List<NetworkVantageSpec>(vantages), tuning) { Owner = owner ?? "" };
             if (aim != null) feed.SetAim(aim, aimOrbit);
             _feeds.Add(feed);
@@ -147,14 +149,14 @@ namespace Kerbcast
         {
             into.Clear();
             foreach (var f in _feeds)
-                if (f.IsNetwork && f.Owner != null)
+                if (f.LiveNetwork && f.Owner != null)
                     into.Add(new HostNetwork { FlightId = f.FlightId, Name = f.Name, Owner = f.Owner, Vantages = f.NetworkSpecs, Tuning = f.Tuning });
         }
 
         /* Replaces a network camera's list, built or not. False when `flightId` is no network camera; `error` says why the list is refused. */
         public bool SetNetworkVantages(uint flightId, IList<NetworkVantageSpec> vantages, NetworkTuning? tuning, out string error, bool? ruled = null)
         {
-            var feed = _feeds.FirstOrDefault(f => f.IsNetwork && f.FlightId == flightId);
+            var feed = _feeds.FirstOrDefault(f => f.LiveNetwork && f.FlightId == flightId);
             error = feed == null ? "not a network camera" : NetworkInvalid(vantages, tuning ?? feed.Tuning, ruled ?? feed.Ruled);
             if (error != null) return false;
             if (ruled.HasValue) feed.Ruled = ruled.Value;
@@ -163,9 +165,35 @@ namespace Kerbcast
         }
 
         /* A network camera's new name, built or not; a built one also takes it on its rig (CommandCameraRig.Rename). */
-        public void RenameNetwork(uint flightId, string name) => _feeds.FirstOrDefault(f => f.IsNetwork && f.FlightId == flightId)?.Rename(name);
+        public void RenameNetwork(uint flightId, string name) => _feeds.FirstOrDefault(f => f.LiveNetwork && f.FlightId == flightId)?.Rename(name);
 
-        public bool IsNetwork(uint flightId) => _feeds.Any(f => f.IsNetwork && f.FlightId == flightId);
+        /* A network camera that can still be changed: one that has been deleted cannot, even while it plays out. */
+        public bool IsNetwork(uint flightId) => _feeds.Any(f => f.LiveNetwork && f.FlightId == flightId);
+
+        /*
+         * The built network `flightId` is deleted as of `ut` but goes on
+         * showing the instants before: its camera and its id stay until
+         * Destroy, and nothing may change it. False when there is no such
+         * network to show.
+         */
+        public bool PlayOut(uint flightId, double ut)
+        {
+            var feed = _feeds.FirstOrDefault(f => f.LiveNetwork && f.Built && f.FlightId == flightId);
+            if (feed == null) return false;
+            feed.DeletedUt = ut;
+            return true;
+        }
+
+        /* A deleted network still playing out. */
+        public bool IsPlayingOut(uint flightId) => _feeds.Any(f => f.PlayingOut && f.FlightId == flightId);
+
+        /* The first network playing out that `plays` (its id and when it was deleted) says is over, 0 for none. */
+        public uint PlayedOut(Func<uint, double, bool> plays)
+        {
+            for (int i = 0; i < _feeds.Count; i++)
+                if (_feeds[i].PlayingOut && !plays(_feeds[i].FlightId, _feeds[i].DeletedUt)) return _feeds[i].FlightId;
+            return 0;
+        }
 
         /* Every site key a network camera's vantages have or will have, null when `flightId` is no network camera. */
         public List<string> NetworkSiteKeys(uint flightId) => _feeds.FirstOrDefault(f => f.IsNetwork && f.FlightId == flightId)?.NetworkSiteKeys();
@@ -212,7 +240,7 @@ namespace Kerbcast
         public bool IsCreated(uint flightId) => _feeds.Any(f => f.Created && f.FlightId == flightId);
 
         /* A network a mod made through the API, which a browser may never remove. */
-        public bool IsHostNetwork(uint flightId) => _feeds.Any(f => f.IsNetwork && f.Owner != null && f.FlightId == flightId);
+        public bool IsHostNetwork(uint flightId) => _feeds.Any(f => f.LiveNetwork && f.Owner != null && f.FlightId == flightId);
 
         /* A mod's network that `caller` is not the owner of (see NetworkMath.MayChangeHostNetwork). */
         public bool OwnedByOther(uint flightId, string caller) =>
@@ -301,6 +329,10 @@ namespace Kerbcast
             private List<NetworkVantageSpec> _networkSpecs;
             private CommandCameraNetwork _network;
             public bool IsNetwork { get; }
+            /* When the network was deleted, NaN while it stands. */
+            public double DeletedUt { get; set; } = double.NaN;
+            public bool PlayingOut => !double.IsNaN(DeletedUt);
+            public bool LiveNetwork => IsNetwork && !PlayingOut;
             public NetworkTuning Tuning { get; private set; }
             /* The mod that made this network through the API ("" when it named none); null for a saved network or any other camera. */
             public string Owner { get; set; }

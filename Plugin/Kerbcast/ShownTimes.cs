@@ -4,7 +4,7 @@ using Kerbcast.Api;
 
 namespace Kerbcast
 {
-    /* What a part or kerbal camera does with the capture it is about to make. */
+    /* What a part, kerbal or command camera does with the capture it is about to make. */
     internal enum ShownStep
     {
         /* Draws the scene as it stands. */
@@ -36,12 +36,14 @@ namespace Kerbcast
         Part,
         /* A kerbal camera, which shows a still portrait for an earlier instant. */
         Kerbal,
-        /* A command feed. */
+        /* A command camera or camera network, which solves its view at the earlier instant. */
+        Command,
+        /* Anything else, which shows only the present. */
         Other,
     }
 
     /*
-     * Which instant each part or kerbal camera shows, by wire id rather than by camera,
+     * Which instant each part, kerbal or command camera shows, by wire id rather than by camera,
      * so a camera disposed when the player switches craft and rebuilt on the
      * way back neither forgets its clock nor replays what it already drew.
      * The authority owns one per scene and clears it when the lock is taken
@@ -62,6 +64,8 @@ namespace Kerbcast
             /* The latest stamp sent to viewers since the last restart, which a clear leaves alone. */
             public double Sent = double.NaN;
             public uint Restarts;
+            /* The clock's site has had its turn: its instant came, or it could not show the craft. */
+            public bool SiteOver;
         }
 
         private readonly Dictionary<uint, Entry> _cameras = new Dictionary<uint, Entry>();
@@ -83,14 +87,18 @@ namespace Kerbcast
             if (!commandLock.Holds(owner)) return ShownTimeResult.NotLockHolder;
             commandLock.Heartbeat(realNow);
             if (camera == ShownCamera.None) return ShownTimeResult.UnknownCamera;
-            if (camera != ShownCamera.Part && camera != ShownCamera.Kerbal) return ShownTimeResult.NotSupported;
+            if (camera != ShownCamera.Part && camera != ShownCamera.Kerbal && camera != ShownCamera.Command) return ShownTimeResult.NotSupported;
             if (shown != null && !Valid(shown)) return ShownTimeResult.BadNumber;
             if (shown != null && !lightSpeed) return ShownTimeResult.NoLightSpeed;
             var e = Of(id);
+            /* The same site sent again with no restart goes on as it was, over or not. */
+            if (shown == null || shown.Restart || e.Clock == null || e.Clock.SiteKey != shown.SiteKey || !e.Clock.SiteUntilUt.Equals(shown.SiteUntilUt))
+                e.SiteOver = false;
             e.Told = true;
             e.Clock = shown == null ? null : new ShownTime
             {
                 AtUt = shown.AtUt, ShownUt = shown.ShownUt, Rate = shown.Rate, NotAfterUt = shown.NotAfterUt,
+                SiteKey = shown.SiteKey, SiteUntilUt = shown.SiteUntilUt,
             };
             if (shown != null && shown.Restart) Restart(e);
             return ShownTimeResult.Ok;
@@ -98,7 +106,8 @@ namespace Kerbcast
 
         public static bool Valid(ShownTime s) =>
             Vec3d.Finite(s.AtUt) && Vec3d.Finite(s.ShownUt) && Vec3d.Finite(s.Rate) && s.Rate >= 0
-            && !double.IsNaN(s.NotAfterUt) && !double.IsNegativeInfinity(s.NotAfterUt);
+            && !double.IsNaN(s.NotAfterUt) && !double.IsNegativeInfinity(s.NotAfterUt)
+            && (string.IsNullOrEmpty(s.SiteKey) || !double.IsNaN(s.SiteUntilUt));
 
         /* Whether camera `id` has been given an instant other than the present. */
         public bool HasClock(uint id) => _cameras.TryGetValue(id, out var e) && e.Told && e.Clock != null;
@@ -114,6 +123,32 @@ namespace Kerbcast
             if (!HasClock(id)) return false;
             ut = At(_cameras[id].Clock, now);
             return ut < now - PresentS;
+        }
+
+        /* Camera `id`'s restart counter and its clock's rate, 1 with none, for a view that runs on from one instant to the next. A read that changes nothing. */
+        public uint RestartsOf(uint id, out double rate)
+        {
+            rate = 1;
+            if (!_cameras.TryGetValue(id, out var e)) return 0;
+            if (e.Told && e.Clock != null) rate = e.Clock.Rate;
+            return e.Restarts;
+        }
+
+        /* The site camera `id`'s clock asks to be seen from at the instant `shownUt`; null for none, and for good once that instant has come. */
+        public string SiteAt(uint id, double shownUt)
+        {
+            if (!HasClock(id)) return null;
+            var e = _cameras[id];
+            if (e.SiteOver || string.IsNullOrEmpty(e.Clock.SiteKey)) return null;
+            if (shownUt < e.Clock.SiteUntilUt) return e.Clock.SiteKey;
+            e.SiteOver = true;
+            return null;
+        }
+
+        /* The site camera `id`'s clock asks for cannot show the craft: it is not asked for again. */
+        public void EndSite(uint id)
+        {
+            if (_cameras.TryGetValue(id, out var e)) e.SiteOver = true;
         }
 
         /* Whether camera `id` may show no frame of the present at `now`, so one still on its way is dropped. A read that changes nothing. */
@@ -163,6 +198,7 @@ namespace Kerbcast
                 e.Clock = null;
                 e.Last = double.NaN;
                 e.Restarts = 0;
+                e.SiteOver = false;
             }
         }
 

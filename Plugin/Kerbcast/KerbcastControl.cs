@@ -179,6 +179,8 @@ namespace Kerbcast
         static void ResetFeeds(KerbcastCore core)
         {
             core.CommandAuthority?.ClearPerCamera();
+            /* Now, not on the next frame: by then a new holder may have set their clocks again. */
+            core.EndDeletedNetworks();
             var cams = core.Cameras;
             for (int i = 0; i < cams.Count; i++)
                 if (cams[i] is KerbcastCamera c && c.Rig is CommandCameraRig gr) gr.SetAim(null, null);
@@ -269,6 +271,7 @@ namespace Kerbcast
             var gr = Find(flightId)?.Rig as CommandCameraRig;
             var provider = core.CommandProvider;
             if (gr == null && (provider == null || !provider.IsPending(flightId))) return AimResult.NotCommandFeed;
+            if (provider != null && provider.IsPlayingOut(flightId)) return AimResult.NotCommandFeed;
             Orbit orbit = null;
             if (aim != null)
             {
@@ -325,10 +328,13 @@ namespace Kerbcast
 
         internal static Api.ShownTimeResult SetShownTimeCore(uint flightId, Api.ShownTime shown, string owner)
         {
-            var auth = KerbcastCore.Instance?.CommandAuthority;
-            return auth == null
-                ? Api.ShownTimeResult.NotRunning
-                : auth.ShownTimes.Set(auth.Lock, flightId, ShownCameraOf(flightId), LightTime.LightSpeed.HasValue, shown, owner, Time.realtimeSinceStartup);
+            var core = KerbcastCore.Instance;
+            var auth = core?.CommandAuthority;
+            if (auth == null) return Api.ShownTimeResult.NotRunning;
+            var result = auth.ShownTimes.Set(auth.Lock, flightId, ShownCameraOf(flightId), LightTime.LightSpeed.HasValue, shown, owner, Time.realtimeSinceStartup);
+            /* A deleted network told to show the present, or an instant after it was deleted, is over at once: a clock set next does not bring it back. */
+            if (result == Api.ShownTimeResult.Ok) core.EndDeletedNetworks();
+            return result;
         }
 
         private static ShownCamera ShownCameraOf(uint flightId)
@@ -337,7 +343,7 @@ namespace Kerbcast
             if (cams != null)
                 for (int i = 0; i < cams.Count; i++)
                     if (cams[i].FlightId == flightId)
-                        return cams[i] is KerbcastCamera c && c.Rig == null ? ShownCamera.Part
+                        return cams[i] is KerbcastCamera c ? c.Rig == null ? ShownCamera.Part : ShownCamera.Command
                             : cams[i] is KerbalFaceCamera ? ShownCamera.Kerbal : ShownCamera.Other;
             return ShownCamera.None;
         }
@@ -551,7 +557,7 @@ namespace Kerbcast
             var refused = NetworkLock(core, owner);
             if (refused != Api.NetworkResult.Unknown) return refused;
             if (!provider.IsNetwork(flightId) || core.IsSavedNetwork(flightId) || provider.OwnedByOther(flightId, owner)) return Api.NetworkResult.NotCommandFeed;
-            return core.DestroyCommandCamera(flightId) ? Api.NetworkResult.Ok : Api.NetworkResult.NotCommandFeed;
+            return core.DeleteCommandCamera(flightId) ? Api.NetworkResult.Ok : Api.NetworkResult.NotCommandFeed;
         }
 
         /*
@@ -662,13 +668,13 @@ namespace Kerbcast
         }
 
         /* Removes a command camera CreateCommandCamera (or a client) made,
-           built or not; its feed ends. False for the settings-driven camera, a
+           built or not; its feed ends, a network's once it has played out (DeleteCommandCamera). False for the settings-driven camera, a
            network a player saved with the game, a network a mod made under
            its own name, or an unknown id, so a repeated call is harmless. */
         public static bool DestroyCommandCamera(uint flightId)
         {
             if (CommandAuthorityOwner != null || !MayDestroy(flightId, null)) return false;
-            return KerbcastCore.Instance?.DestroyCommandCamera(flightId) ?? false;
+            return KerbcastCore.Instance?.DeleteCommandCamera(flightId) ?? false;
         }
 
         /* DestroyCommandCamera for the lock holder; false for anyone else while the lock is held. A heartbeat for the holder. */
@@ -677,14 +683,16 @@ namespace Kerbcast
             var auth = KerbcastCore.Instance?.CommandAuthority;
             if (auth != null && auth.Registered && HeldBy(owner) == null) return false;
             if (!MayDestroy(flightId, owner)) return false;
-            return KerbcastCore.Instance?.DestroyCommandCamera(flightId) ?? false;
+            return KerbcastCore.Instance?.DeleteCommandCamera(flightId) ?? false;
         }
 
-        /* Not a player's saved network, and not a network another mod made. */
+        /* Not a player's saved network, not a network another mod made, and not one already deleted. */
         static bool MayDestroy(uint flightId, string caller)
         {
             var core = KerbcastCore.Instance;
-            return core != null && !core.IsSavedNetwork(flightId) && !(core.CommandProvider?.OwnedByOther(flightId, caller) ?? false);
+            var provider = core?.CommandProvider;
+            return core != null && !core.IsSavedNetwork(flightId)
+                && !(provider != null && (provider.OwnedByOther(flightId, caller) || provider.IsPlayingOut(flightId)));
         }
 
         /* A client's aim as a CommandAim; call only once spec.Invalid() is null. */

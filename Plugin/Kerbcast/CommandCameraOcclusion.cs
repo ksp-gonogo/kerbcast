@@ -76,9 +76,10 @@ namespace Kerbcast
 
         /* Points the skyline at the site, rebuilding it when the site has
            moved, and refills the per-call bin budget. */
-        public void UseSite(CommandCameraSite site)
+        public void UseSite(CommandCameraSite site, CelestialBody stands = null)
         {
-            var body = site.Body;
+            /* `stands` is the body a craft vantage was at, when that is not the one it is at now. */
+            var body = stands ?? site.Body;
             _vantageBody = site.HasVantage ? body : null;
             _maskWanted = !site.HasVantage && body != null && body.pqsController != null;
             if (!_maskWanted) return;
@@ -124,6 +125,20 @@ namespace Kerbcast
             return null;
         }
 
+        /* FindOccluder at the earlier instant `then`, with `station` and `target` placed in its picture and each body where and as it stood. */
+        public string FindOccluderThen(BodiesThen then, DVec3 station, DVec3 target, out string source, double targetRadius = 0)
+        {
+            source = null;
+            var bodies = FlightGlobals.Bodies;
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                var b = bodies[i];
+                if (b == null || !then.TryCentre(b, then.Ut, out var at)) continue;
+                if (Blocks(b, station, target, at, ToD(b.position), then.SpunBack(b, then.Ut), 1, out source, targetRadius)) return b.bodyName;
+            }
+            return null;
+        }
+
         /* The picture's FindOccluder: the first body hiding `target` from
            `station` with each body where `picture` draws it, at its past
            instant and turned back by its spin, and none the picture leaves
@@ -139,7 +154,7 @@ namespace Kerbcast
                 var c = ToD(b.position);
                 /* `dt` is the spin back too for a body drawn where it is. */
                 var at = picture.TryDrawnBody(b, out var drawn, out double dt) ? drawn : c;
-                if (Blocks(b, station, target, at, c, Spin(b), dt, out source, targetRadius)) return b.bodyName;
+                if (Blocks(b, station, target, at, c, picture.DrawnTurn(b, dt), 1, out source, targetRadius)) return b.bodyName;
             }
             return null;
         }

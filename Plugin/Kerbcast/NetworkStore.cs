@@ -120,6 +120,7 @@ namespace Kerbcast
                 _unreadable = true;
                 log.Add($"{_cfgPath} could not be read ({ex.Message}); saved networks are read only until it can");
             }
+            _set.InUse = id => KerbcastCore.Instance?.CommandProvider?.IsPlayingOut(id) ?? false;
             foreach (var line in log) Debug.LogWarning($"{Tag} {line}");
             if (!_unreadable && _set.Networks.Count > 0) Debug.Log($"{Tag} {_set.Networks.Count} saved network(s) loaded from {_cfgPath}");
         }
@@ -274,7 +275,7 @@ namespace Kerbcast
                 return SavedNetworkOutcome.Refused(r.Token, r.NetworkId, SavedNetworkCodes.WriteFailed,
                     "the networks file could not be written; nothing changed");
             }
-            core.DestroyCommandCamera(removed.FlightId);
+            core.DeleteCommandCamera(removed.FlightId);
             Debug.Log($"{Tag} '{removed.Name}' ({removed.NetworkId}) deleted by a viewer");
             return outcome;
         }
@@ -282,7 +283,12 @@ namespace Kerbcast
         /* A saved network's camera after a save: started, changed in place, or rebuilt under the same flightId when it was not running. */
         private bool Run(KerbcastCore core, SavedNetwork before, SavedNetwork saved, LiveAim live)
         {
-            if (before == null) return Start(saved);
+            if (before == null)
+            {
+                /* A new network may take the slot, and so the id, of one deleted before. */
+                CommandOrders.Forget(saved.FlightId);
+                return Start(saved);
+            }
             var plan = SavedNetwork.PlanEdit(before, saved, core.CommandProvider.IsNetwork(saved.FlightId), core.CommandAuthority.Registered);
             if (plan.Rebuild)
             {

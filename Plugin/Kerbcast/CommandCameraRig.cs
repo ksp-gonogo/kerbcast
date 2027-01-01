@@ -250,9 +250,9 @@ namespace Kerbcast
         public string StationDisplayName =>
             string.IsNullOrEmpty(_mount.Site.DisplayName) ? _mount.Site.NodeName : _mount.Site.DisplayName;
 
-        /* Where the camera points; null for its default craft. */
-        public CommandAim Aim => _aim;
-        internal Orbit AimOrbit => _aimOrbit;
+        /* The aim last set, whatever instant the camera shows; null for its default craft. */
+        public CommandAim Aim => _ordered.Aim;
+        internal Orbit AimOrbit => _ordered.Orbit;
         internal double ShownFov => _fov;
 
         /* The craft this lens rides no longer exists (crashed, recovered, or
@@ -276,12 +276,44 @@ namespace Kerbcast
         /* The UT the subject's place was read at, which a place on the lens's own ground takes at render UT, not at _subjectUt. */
         private double _subjectPlacedUt = double.NaN;
 
+        /*
+         * The earlier instant the camera shows (ShownTimes), NaN for the
+         * present. The rig solves at it as it would at the present: the lens
+         * stands where it stood then, the aim reads what was known then, and
+         * everything seen is drawn at light time from there. The picture of
+         * that instant is turned about the lens's body, so the body stands as
+         * it does now and the live scene's ground and sites serve as they
+         * are, with every other body where it was about it (_then).
+         */
+        private double _shownUt = double.NaN;
+        private BodiesThen _then;
+        /* The UT of the present at this solve. */
+        private double _presentUt = double.NaN;
+        private ShownRun _run;
+        private bool _runBegun;
+        /* The instant's run started afresh since the network last asked, so it picks afresh too. */
+        private bool _runFresh;
+
+        /* Whether the view started afresh on a jump in its instant since the last call. */
+        internal bool TakeFresh()
+        {
+            bool fresh = _runFresh;
+            _runFresh = false;
+            return fresh;
+        }
+        /* Why the instant cannot be drawn; None when it can, or while the present is shown. */
+        private Api.UndrawnReason _shownUndrawn;
+        private bool Shown => !double.IsNaN(_shownUt);
+        /* The earlier instant the last solve was at, NaN for the present. */
+        internal double ShownUt => _shownUt;
+        /* Why the earlier instant last solved cannot be drawn, None when it can. */
+        internal Api.UndrawnReason ShownUndrawn => _shownUndrawn;
+
         private void TakeFrameState() => FrameState = StateNow();
 
         /* The feed's state as the last solve left it. The world model is read at the current UT, never an older solve's, which would read as time running back. */
         public CommandFrameState StateNow()
         {
-            double ut = Planetarium.GetUniversalTime();
             var s = CommandFrameState.Empty;
             s.HasFix = HasFix;
             if (HasFix)
@@ -314,10 +346,7 @@ namespace Kerbcast
                 }
                 if (_subjectState == CraftFixState.Positioned) s.SubjectUt = _subjectUt;
             }
-            var store = _authority != null ? _authority.WorldModel : null;
-            var view = store != null
-                ? store.Capture(Time.frameCount, ut)
-                : new WorldModelView { Mode = WorldModelMode.Truth };
+            var view = ViewForSolve();
             s.WorldModel = WorldModelTag(view.Mode);
             if (view.Snapshot != null)
             {
@@ -326,6 +355,15 @@ namespace Kerbcast
                 s.Scope = view.Snapshot.ScopeForSite(_mount.Site.NodeName);
             }
             return s;
+        }
+
+        /* The world model as feeds read it at the instant the rig solves at: now, or the earlier instant shown. */
+        private WorldModelView ViewForSolve()
+        {
+            var store = _authority != null ? _authority.WorldModel : null;
+            if (store == null) return new WorldModelView { Mode = WorldModelMode.Truth };
+            var now = store.Capture(Time.frameCount, Planetarium.GetUniversalTime());
+            return Shown && store.TryViewAt(_shownUt, out var then) ? then : now;
         }
 
         private static string WorldModelTag(WorldModelMode mode)
@@ -353,13 +391,18 @@ namespace Kerbcast
         /* Points the camera by `aim` (null for the default craft) from the
            next solve, with `orbit` built for an Orbit aim. The aim's subject,
            or the default craft without one, becomes the true craft drawn and
-           bracketed wherever it really is. */
+           bracketed wherever it really is. A camera showing an earlier
+           instant turns to it when its clock reaches now. */
         public void SetAim(CommandAim aim, Orbit orbit)
         {
-            _aim = aim;
-            _aimOrbit = orbit;
+            _ordered = CommandOrders.Aims.Give(_flightId, new AimOrder(aim, orbit), CommandOrders.Now);
             uint subject = aim?.SubjectPersistentId ?? 0;
-            _selection.AimAt(subject);
+            if (double.IsNaN(ShownInstant(Planetarium.GetUniversalTime())))
+            {
+                Stand(_ordered);
+                _selection.AimAt(subject);
+            }
+            else _selection.Name(subject);
             Debug.Log($"{Tag} cam={_flightId} aim {(aim == null ? "default (the default craft)" : aim.ToString())}");
         }
 
@@ -369,7 +412,10 @@ namespace Kerbcast
         public Color? GalaxyTint()
         {
             if (!_poseValid) return null;
-            var tint = GalaxyForLens.Tint(_mount.Site.Body, _poseEye, _poseForward, _fov, out double fade);
+            double fade;
+            var tint = Shown
+                ? GalaxyForLens.TintAt(LensBody, _poseEye, PastLight.SunCentre, !PastLight.SunHidden, _poseForward, _fov, out fade)
+                : GalaxyForLens.Tint(_mount.Site.Body, _poseEye, _poseForward, _fov, out fade);
             bool own = tint.HasValue;
             if (!_galaxyLogged || own != _galaxyOwn)
             {
@@ -382,8 +428,38 @@ namespace Kerbcast
 
         public float FovFloor => (float)FovMinNow();
 
+        /* The aim in force at the instant solved: the one last set at the present, the one that stood then at an earlier instant. */
         private CommandAim _aim;
         private Orbit _aimOrbit;
+        private AimOrder _ordered;
+        private AimOrder _standing;
+
+        private void Stand(AimOrder order)
+        {
+            _standing = order;
+            _aim = order.Aim;
+            _aimOrbit = order.Orbit;
+        }
+
+        /* Puts the aim that stood at `instant` in force, NaN for the one last set. The slew and the framing then move to it as to a live aim. */
+        private void TakeOrder(double instant)
+        {
+            var order = _ordered;
+            uint subject = _selection.NamedPersistentId;
+            if (!double.IsNaN(instant) && CommandOrders.Aims.TryAt(_flightId, instant, out var then, out double givenUt))
+            {
+                if (ReferenceEquals(then, _standing)) return;
+                order = then;
+                subject = then.Aim?.SubjectPersistentId ?? 0;
+                /* KSP knows a craft that has docked since only by the craft it joined; a world model follows its own. */
+                if (_known.IdentityIsKsp) subject = CommandOrders.Merges.Follow(subject, givenUt);
+            }
+            if (ReferenceEquals(order, _standing)) return;
+            Stand(order);
+            _selection.Watch(subject);
+            Debug.Log($"{Tag} cam={_flightId} UT={F(_presentUt)} event=aim-in-force aim={(order.Aim == null ? "default" : order.Aim.ToString())}"
+                + (double.IsNaN(instant) ? "" : $" shownUt={F(instant)}"));
+        }
         private DVec3 _lastAimPoint;
 
         /* A Direction or Surface aim: no craft of its own, so no craft sizes its view. */
@@ -523,6 +599,8 @@ namespace Kerbcast
             _fovMax = fovMax;
             /* The field the camera was built at: its lens's widest, or the one a rebuild carried over. */
             _fov = cam.Fov;
+            /* A camera starts at its default, which ends an aim the last camera under its id was left with. */
+            _ordered = _standing = CommandOrders.Aims.Give(_flightId, new AimOrder(null, null), CommandOrders.Now);
             _occlusion = new CommandCameraOcclusion(TerrainSamples, _flightId);
             _forecast = new CommandCameraForecast(_occlusion);
 
@@ -607,6 +685,14 @@ namespace Kerbcast
         private bool Solve(double ut, float now, out DVec3 station, out DVec3 aim, out DVec3 localUp,
             out DVec3 north, out string occluder)
         {
+            /* The source answers as known at an earlier instant only within this solve (KnowAt in SolveGeometry). */
+            try { return SolveAt(ut, now, out station, out aim, out localUp, out north, out occluder); }
+            finally { KnowAt(double.NaN); }
+        }
+
+        private bool SolveAt(double ut, float now, out DVec3 station, out DVec3 aim, out DVec3 localUp,
+            out DVec3 north, out string occluder)
+        {
             TrackUt = ut;
             _solvedAt = now;
             _subjectRead = false;
@@ -654,7 +740,8 @@ namespace Kerbcast
             }
             Framed(RangeM, SubjectShape(), out double fitRadius, out double fitRange);
             FramingFits = !HasFix || CommandCameraMath.FramingFits(fitRadius, fitRange, _fovMax);
-            Blank = CommandCameraMath.BlankReason(governed, timedOut, orders?.Blank, VantageLost, _authority?.SilentText);
+            /* A craft lost since still stood where the record has it at an earlier instant. */
+            Blank = CommandCameraMath.BlankReason(governed, timedOut, orders?.Blank, VantageLost && !Shown, _authority?.SilentText);
             if (Blank == null && Network != null && Network.NothingPlaceable) Blank = CommandCameraMath.BlankNoVantage;
             UpdateBracket(now);
             NoteGovernance(ut, governed);
@@ -678,17 +765,25 @@ namespace Kerbcast
             var site = _mount.Site;
             Vector3d vantage = default;
             string vantageSource = null;
+            CelestialBody thenBody = null;
             /* A solve that places no subject breaks the run a Kept place needs. */
-            if (site.HasVantage && !site.TryVantagePosition(ut, out vantage, out vantageSource))
+            if (site.HasVantage && !(Shown ? TryVantageThen(site, ut, out vantage, out thenBody, out vantageSource)
+                : site.TryVantagePosition(ut, out vantage, out vantageSource)))
             {
+                if (Shown) _shownUndrawn = Api.UndrawnReason.NoRecord;
                 _truthPlace.Reset();
                 return false;
             }
-            var body = site.Body;
+            var body = thenBody ?? site.Body;
             if (body == null)
             {
                 _truthPlace.Reset();
                 return false;
+            }
+            if (Shown)
+            {
+                _then = BodiesThen.About(body, _presentUt, ut);
+                KnowAt(ut);
             }
 
             var frame = body.BodyFrame;
@@ -730,6 +825,7 @@ namespace Kerbcast
                     {
                         if (_heldBody == null) return false;
                         aim = ToD(_heldBody.GetWorldSurfacePosition(_heldLat, _heldLon, _heldAlt));
+                        if (Shown) AimOnDrawnBody(_heldBody, aim, out aim);
                     }
                     else
                     {
@@ -746,11 +842,12 @@ namespace Kerbcast
                 if (aimBody != null)
                 {
                     _aimedBody = aimBody;
-                    _aimedAbout = KinematicsWorld.Now().Zup.FromWorld(aim - ToD(aimBody.position));
+                    _aimedAbout = AboutBody(aim, aimBody, _subjectPlacedUt);
                     _aimedAt = _knownDrawnAt;
-                    var w = new Vector3d(aim.X, aim.Y, aim.Z);
                     /* Against the body the place hangs from, so a Hold stays where the craft was last drawn rather than riding a body drawn elsewhere. */
                     _heldBody = _holdAbout ?? aimBody;
+                    var held = Shown ? OnBodyNow(_heldBody, aim) : aim;
+                    var w = new Vector3d(held.X, held.Y, held.Z);
                     _heldLat = _heldBody.GetLatitude(w);
                     _heldLon = _heldBody.GetLongitude(w);
                     _heldAlt = _heldBody.GetAltitude(w);
@@ -775,9 +872,9 @@ namespace Kerbcast
             _lastAimPoint = aim;
 
             long occT0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            _occlusion.UseSite(site);
-            /* An aim at the picture's place, drawn or kept, is read against the bodies where the picture draws them, as it shows the craft; with a light speed a Surface, Orbit or PositionAt aim is at the picture's place too. */
-            bool aimDrawn = aimed ? _aim.Kind != CommandAimKind.Direction && LightTime.LightSpeed.HasValue : AimFromPicture;
+            _occlusion.UseSite(site, Shown ? body : null);
+            /* At an earlier instant every aim is read against the bodies as the picture of it has them. An aim at the picture's place, drawn or kept, is read against the bodies where the picture draws them, as it shows the craft; with a light speed a Surface, Orbit or PositionAt aim is at the picture's place too. */
+            bool aimDrawn = Shown || (aimed ? _aim.Kind != CommandAimKind.Direction && LightTime.LightSpeed.HasValue : AimFromPicture);
             string occluderSource;
             occluder = aimDrawn
                 ? _occlusion.FindDrawnOccluder(_cam.Picture, station, aim, out occluderSource, aimed ? 0 : KnownRadius)
@@ -801,7 +898,7 @@ namespace Kerbcast
 
         private readonly AimHandover _handover = new AimHandover();
         /* The handover's offset in world axes this frame. */
-        private DVec3 HandoverOffset => _handover.Easing ? KinematicsWorld.Now().Zup.ToWorld(_handover.Offset) : default;
+        private DVec3 HandoverOffset => _handover.Easing ? InPictureAxes(KinematicsWorld.Now().Zup.ToWorld(_handover.Offset)) : default;
         /*
          * The craft aim's body and its place about that body at the last
          * solve, in KSP's fixed frame, and the UT it was read at; null body
@@ -919,8 +1016,7 @@ namespace Kerbcast
         {
             uint subject = _known.SubjectPersistentId;
             uint vantage = _mount.Site.VantagePersistentId;
-            var store = _authority != null ? _authority.WorldModel : null;
-            var snap = store != null ? store.Capture(Time.frameCount, ut).Snapshot : null;
+            var snap = ViewForSolve().Snapshot;
             long generation = snap != null ? snap.Generation : 0;
             changed = !CommandAim.SameAs(_aim, _jumpAim) || subject != _jumpSubject || vantage != _jumpVantage
                 || _siteGeneration != _jumpSite || _mode != _jumpMode;
@@ -1019,14 +1115,16 @@ namespace Kerbcast
                 + $"lightTimeS={(light == 2 ? lightS.ToString("F3", CultureInfo.InvariantCulture) : "0")} aim={_aim.Kind}");
         }
 
-        private PictureLens LensAt(double ut, DVec3 station, CelestialBody lensBody) => new PictureLens
-        {
-            Key = PictureLens.OwnKey(_flightId),
-            Ut = ut,
-            Point = station,
-            Body = lensBody,
-            Rides = _mount.Site.VantagePersistentId,
-        };
+        private PictureLens LensAt(double ut, DVec3 station, CelestialBody lensBody) => Shown
+            ? PictureLens.InSceneAt(_flightId, ut, _presentUt, lensBody, _then.Turn, station, _mount.Site.VantagePersistentId)
+            : new PictureLens
+            {
+                Key = PictureLens.OwnKey(_flightId),
+                Ut = ut,
+                Point = station,
+                Body = lensBody,
+                Rides = _mount.Site.VantagePersistentId,
+            };
 
         /* Whether the drawn craft was last none, live or at its past instant (0, 1, 2), for the log. */
         private int _drawnLight = -1;
@@ -1093,7 +1191,9 @@ namespace Kerbcast
                 _knownHold.Reset();
                 _knownHoldPid = now.PersistentId;
             }
-            var tree = KeplerBodyTree.World;
+            /* Solved in the present world's axes, where the source gives its places about their bodies as they stand now; an earlier instant's lens is taken back into them, and the place found is put in the picture by InPicture. */
+            var eye = EyeInPresentAxes(station, lensBody);
+            var tree = SceneBodies.At(Shown);
             int lensIndex = lensBody.flightGlobalsIndex;
             _lensSpin = SpinOf(lensBody);
             _knownDrawnAt = LensBodyDrawnAt(ut, station, lensBody);
@@ -1106,10 +1206,12 @@ namespace Kerbcast
                    source puts it now. On another body the picture draws the craft
                    at its past inertial place, so the solve below matches that. */
                 _knownHold.Reset();
-                double fixedAt = PastInstant.BodyFixedInstant((station - now.World).Magnitude, ut, c.Value, validFrom);
+                double fixedAt = PastInstant.BodyFixedInstant((eye - now.World).Magnitude, ut, c.Value, validFrom);
                 var then = _known.Subject(fixedAt);
                 if (then.Positioned) now.UncertaintyM = then.UncertaintyM;
                 _subjectUt = fixedAt;
+                now = Pictured(now, ut);
+                if (!now.Positioned) return now;
                 /* The picture draws that ground turned back by its light time, and a craft on it with it. */
                 if (!_known.KnowsWhatIsDrawn && AimOnDrawnBody(lensBody, now.World, out var onDrawnGround)) now.World = onDrawnGround;
                 return now;
@@ -1129,7 +1231,7 @@ namespace Kerbcast
                 /* Read back before the record's start, the root lies no earlier than this while the craft is under half the light speed, and no read goes past the cap. */
                 double kept = _known.SubjectKeptFromUt;
                 double alongFrom = kept < validFrom ? kept : validFrom;
-                double reach = Math.Max(PastInstant.ReadBackFloor(alongFrom), Math.Min(validFrom, ut - 2.0 * (station - now.World).Magnitude / c.Value));
+                double reach = Math.Max(PastInstant.ReadBackFloor(alongFrom), Math.Min(validFrom, ut - 2.0 * (eye - now.World).Magnitude / c.Value));
                 double from = double.IsInfinity(reach) ? validFrom : reach;
                 double bound = moves ? CommandCameraForecast.SpeedBound(motion, frameBody, from, ut) : 0;
                 /* The kept records bound the whole span the solve may search, each about its own body; a light time within the newest record's reach asks none. */
@@ -1143,12 +1245,12 @@ namespace Kerbcast
                 if (moves && motion.Body == lensBody && !now.Live)
                 {
                     double span = ut - from;
-                    double lensDistance = (station - ToD(lensBody.position)).Magnitude;
+                    double lensDistance = (eye - ToD(lensBody.position)).Magnitude;
                     bound += PastInstant.TurnSpeedBoundAbout(_lensSpin, lensIndex, bound, span,
                         (now.World - ToD(lensBody.position)).Magnitude + bound * span, lensDistance, c.Value,
                         CommandCameraForecast.BodySpeedBound(lensBody, frameBody));
                 }
-                var lens = station - ToD(frameBody.position);
+                var lens = LensFrom(frameBody, station);
                 if (PastInstant.SolveAlong(ref path, ref windowed, lens, ut, c.Value, bound, validFrom, ut, out double tr, alongFrom) != PastStatus.Found)
                 {
                     if (pass == 0) break;
@@ -1157,7 +1259,7 @@ namespace Kerbcast
                     frame = firstFrame;
                     frameBody = tree.Body(frame);
                     path.Frame = frame;
-                    lens = station - ToD(frameBody.position);
+                    lens = LensFrom(frameBody, station);
                     return HeldKnown(ref path, lens, station, ut, c.Value, lensIndex, tr);
                 }
                 var then = _known.SubjectAlong(tr);
@@ -1176,7 +1278,7 @@ namespace Kerbcast
                     tr = firstTr;
                     frameBody = tree.Body(firstFrame);
                     path.Frame = firstFrame;
-                    lens = station - ToD(frameBody.position);
+                    lens = LensFrom(frameBody, station);
                 }
                 return HeldKnown(ref path, lens, station, ut, c.Value, lensIndex, tr);
             }
@@ -1213,17 +1315,19 @@ namespace Kerbcast
             LocateDrawn(ut, station, body);
             var raw = CommandCameraMath.TruthAimPlaceFor(AimIsCraft, now.PersistentId != 0 && _drawn.PersistentId == now.PersistentId, _drawnOk, _drawn.ShownPast, _drawn.LightGone);
             _placed = _truthPlace.Step(raw, _drawnOk);
+            /* Truth knows a craft only as it is now, which an earlier instant never shows. */
+            if (Shown && _placed == TruthAimPlace.Source) _placed = TruthAimPlace.NoFix;
             switch (_placed)
             {
                 case TruthAimPlace.Drawn:
                     _keptAbout = _drawnAbout ?? _drawnBody;
                     _keptBody = _drawnBody;
-                    _keptOffset = KinematicsWorld.Now().Zup.FromWorld(_drawnPos - ToD(_keptAbout.position));
+                    _keptOffset = AboutBody(_drawnPos, _keptAbout, ut);
                     _keptUt = _drawn.ShownUt;
                     return AsPictured(now, _drawnPos, _drawnBody, _keptAbout, _drawn.ShownUt);
                 case TruthAimPlace.Kept:
                     /* Held still about the body the last drawn place hangs from, as the picture holds an instant. */
-                    return AsPictured(now, ToD(_keptAbout.position) + KinematicsWorld.Now().Zup.ToWorld(_keptOffset), _keptBody, _keptAbout, _keptUt);
+                    return AsPictured(now, CentreAt(_keptAbout, ut) + InPictureAxes(KinematicsWorld.Now().Zup.ToWorld(_keptOffset)), _keptBody, _keptAbout, _keptUt);
                 case TruthAimPlace.NoFix:
                     _knownHold.Reset();
                     now.State = CraftFixState.Listed;
@@ -1288,7 +1392,7 @@ namespace Kerbcast
                 var kept = path;
                 var heldBody = path.Tree.Body(_knownHold.Frame);
                 if (heldBody != null) kept.Frame = _knownHold.Frame;
-                var keptLens = heldBody != null ? station - ToD(heldBody.position) : lens;
+                var keptLens = heldBody != null ? LensFrom(heldBody, station) : lens;
                 if (PastInstant.Arrived(ref kept, keptLens, ut, c, held))
                 {
                     path = kept;
@@ -1298,8 +1402,46 @@ namespace Kerbcast
             _knownHold.Shown(ut, tr, 0, c, lensIndex, path.Frame);
             _subjectUt = tr;
             _subjectPlacedUt = tr;
-            return Turned(_known.SubjectAlong(tr), path.Spin, tr, _knownDrawnAt);
+            return Pictured(Turned(_known.SubjectAlong(tr), path.Spin, tr, _knownDrawnAt), tr);
         }
+
+        /* `fix`, read at `at` about its body as that stands now, where the picture of the earlier instant `then` has it, the body where it stood; no place when that cannot be read. */
+        internal static CraftFix InPicture(BodiesThen then, CraftFix fix, double at)
+        {
+            if (!fix.Positioned || fix.Body == null) return fix;
+            if (then.TryPlace(fix.Body, fix.World, at, out var placed)) fix.World = placed;
+            else
+            {
+                fix.State = CraftFixState.Listed;
+                fix.Body = null;
+            }
+            return fix;
+        }
+
+        private CraftFix Pictured(CraftFix fix, double at) => Shown ? InPicture(_then, fix, at) : fix;
+
+        /* The lens about `frame` at the instant solved for, in the present world's axes. */
+        private DVec3 LensFrom(CelestialBody frame, DVec3 station) => Shown ? _then.LensFrom(frame, station) : station - ToD(frame.position);
+
+        /* The lens in the present world's axes, its body where it stands now. */
+        private DVec3 EyeInPresentAxes(DVec3 station, CelestialBody lensBody) =>
+            Shown ? ToD(lensBody.position) + _then.LensFrom(lensBody, station) : station;
+
+        /* A direction in the present world's axes, as the picture of the instant shown has it. */
+        private DVec3 InPictureAxes(DVec3 offset) => Shown ? _then.Turn.Rotate(offset) : offset;
+
+        /* Body `b`'s centre as it stood at `at` in the picture of the instant shown, or where it is now while the present is shown. */
+        private DVec3 CentreAt(CelestialBody b, double at) => Shown && _then.TryCentre(b, at, out var centre) ? centre : ToD(b.position);
+
+        /* A place at `world` as an offset from body `b` at `at`, in KSP's fixed frame. */
+        private DVec3 AboutBody(DVec3 world, CelestialBody b, double at)
+        {
+            var about = world - CentreAt(b, at);
+            return KinematicsWorld.Now().Zup.FromWorld(Shown ? _then.Turn.Conjugate.Rotate(about) : about);
+        }
+
+        /* The body the lens stands on or orbits, at the instant shown. */
+        private CelestialBody LensBody => Shown && _then.Valid ? _then.Lens : _mount.Site.Body;
 
         /*
          * The instant the picture has turned the lens's own body to, which a
@@ -1347,7 +1489,7 @@ namespace Kerbcast
         private struct KnownPath : IPastPath
         {
             public IFixSource Source;
-            public KeplerBodyTree Tree;
+            public SceneBodies Tree;
             public int Frame;
             /* Read along the subject's motion before the start its source vouches from. */
             public bool Along;
@@ -1490,8 +1632,16 @@ namespace Kerbcast
             if (_cam.Picture.HidesBody(b)) return false;
             bool placed = _cam.Picture.TryDrawnBody(b, out var centre, out dt);
             if (placed || dt != 0)
-                world = CommandCameraMath.CarriedByBody(live - ToD(b.position), placed ? centre : ToD(b.position), CommandCameraOcclusion.Spin(b), dt);
+                world = CommandCameraMath.CarriedByBody(live - ToD(b.position), placed ? centre : ToD(b.position), _cam.Picture.DrawnTurn(b, dt), 1);
             return true;
+        }
+
+        /* The inverse of AimOnDrawnBody: where a place in the picture sits on body `b` as it stands now. */
+        private DVec3 OnBodyNow(CelestialBody b, DVec3 world)
+        {
+            bool placed = _cam.Picture.TryDrawnBody(b, out var centre, out double dt);
+            var now = ToD(b.position);
+            return CommandCameraMath.ToBodyFrameNow(world, placed ? centre : now, now, _cam.Picture.DrawnTurn(b, dt), 1);
         }
 
         /*
@@ -1506,7 +1656,7 @@ namespace Kerbcast
         {
             world = default;
             lightS = 0;
-            var tree = KeplerBodyTree.World;
+            var tree = SceneBodies.At(Shown);
             int bodyIndex = body.flightGlobalsIndex;
             int frame = PastInstant.CommonAncestor(ref tree, lensBody.flightGlobalsIndex, bodyIndex);
             var frameBody = tree.Body(frame);
@@ -1517,19 +1667,23 @@ namespace Kerbcast
             path.Frame = frame;
             path.Spin = spin;
             path.T = ut;
+            /* The path is in the present world's axes, so the lens of an earlier instant is taken back into them to solve. */
+            var lens = EyeInPresentAxes(station, lensBody);
             double bound = CommandCameraForecast.SpeedBound(motion, frameBody);
-            bound += PastInstant.TurnSpeedBoundAbout(spin, bodyIndex, bound, double.PositiveInfinity, double.NaN, (station - ToD(lensBody.position)).Magnitude, c);
-            if (PastInstant.Solve(ref path, station - ToD(frameBody.position), ut, c, bound, double.NegativeInfinity, ut, out double at) != PastStatus.Found)
+            bound += PastInstant.TurnSpeedBoundAbout(spin, bodyIndex, bound, double.PositiveInfinity, double.NaN, (lens - ToD(lensBody.position)).Magnitude, c);
+            if (PastInstant.Solve(ref path, LensFrom(frameBody, station), ut, c, bound, double.NegativeInfinity, ut, out double at) != PastStatus.Found)
                 return false;
             lightS = ut - at;
             if (_cam.Picture.HidesBody(body) || _cam.Picture.TryDrawnBody(body, out _, out _))
             {
                 if (!path.TryAt(at, out var about)) return false;
+                if (Shown) return _then.TryFrom(frameBody, about, out world);
                 world = ToD(frameBody.position) + about;
                 return true;
             }
             if (!path.Offset(at, out var rel)) return false;
-            return AimOnDrawnBody(body, ToD(body.position) + PastInstant.Turned(spin, bodyIndex, rel, false, at, ut), out world);
+            var carried = ToD(body.position) + InPictureAxes(PastInstant.Turned(spin, bodyIndex, rel, false, at, ut));
+            return AimOnDrawnBody(body, carried, out world);
         }
 
         /* An aim's own path back through time about the frame body, for the light-time solve. */
@@ -1539,7 +1693,7 @@ namespace Kerbcast
             public bool OnOrbit;
             public KeplerPath Kepler;
             public ZupFrame Zup;
-            public KeplerBodyTree Tree;
+            public SceneBodies Tree;
             public int BodyIndex;
             public int Frame;
             /* About the lens's body the path is carried round with it to render UT `T`, as a craft's is. */
@@ -1667,12 +1821,12 @@ namespace Kerbcast
             return true;
         }
 
-        /* IsSunlit with each body where this camera draws it. The Sun is the root, and never moves. */
+        /* IsSunlit with each body where this camera draws it. The Sun is the root, which moves only in the picture of an earlier instant, where the lens's body stands still instead. */
         private bool IsDrawnSunlit(DVec3 point)
         {
             var sun = Planetarium.fetch != null ? Planetarium.fetch.Sun : null;
             if (sun == null) return false;
-            var sunPos = ToD(sun.position);
+            var sunPos = CentreAt(sun, _shownUt);
             var bodies = FlightGlobals.Bodies;
             for (int i = 0; i < bodies.Count; i++)
             {
@@ -1781,12 +1935,30 @@ namespace Kerbcast
             _fovMinSource = fovMin;
             _fovMin = fovMin();
             _fovMinCheckedAt = Time.realtimeSinceStartup;
-            _opticsFloor = double.NaN;
             if (_optics != null && opticsLens != null)
             {
                 _opticsLens = opticsLens;
                 _lensCheckedAt = float.MinValue;
             }
+            StartAfresh();
+            _first = true;
+            /* Its ground is drawn by its own test. */
+            _groundDrawn = false;
+            /* The frame state still names the old site until the next solve; a status read in between must not pair them. */
+            _solvedAt = float.MinValue;
+        }
+
+        /*
+         * Nothing eased before carries on: the aim, the handover, the place a
+         * light-time aim held, the framing and the optics floor start
+         * afresh, the next frame snaps its framing to its own range, and an
+         * occlusion starts when it is first seen. A cut does this, and so does
+         * a jump in the instant the camera shows.
+         */
+        private void StartAfresh()
+        {
+            _siteGeneration++;
+            _opticsFloor = double.NaN;
             _slew.Reset();
             _slewAt = double.NaN;
             _slewUt = double.NaN;
@@ -1795,13 +1967,96 @@ namespace Kerbcast
             _truthPlace.Reset();
             _knownHold.Reset();
             _snapNext = true;
-            _first = true;
-            /* An occlusion at the new site starts when it is first seen there, and its ground is drawn by its own test. */
             OccludedSinceUt = double.NaN;
-            _groundDrawn = false;
-            /* The frame state still names the old site until the next solve; a status read in between must not pair them. */
-            _solvedAt = float.MinValue;
         }
+
+        /* The earlier instant the camera is given at `present`, NaN while it shows the present. */
+        private double ShownInstant(double present) =>
+            _authority != null && _authority.ShownTimes.TryShown(_flightId, present, out double ut) ? ut : double.NaN;
+
+        /*
+         * Settles the instant this solve is at, the present `present` or the
+         * earlier `instant`, and starts the view afresh when it jumped
+         * (ShownRun). For an earlier instant it also says why it cannot be
+         * drawn, before anything is solved.
+         */
+        private void BeginInstant(double present, double instant)
+        {
+            bool shown = !double.IsNaN(instant);
+            uint restarts = 0;
+            double rate = 1;
+            if (shown && _authority != null) restarts = _authority.ShownTimes.RestartsOf(_flightId, out rate);
+            bool wasShown = Shown;
+            bool fresh = _run.Step(shown ? instant : present, present, shown, restarts, rate) && _runBegun;
+            if (fresh)
+            {
+                _runFresh = true;
+                StartAfresh();
+                /* The recorded transitions are of another run of instants. */
+                _events.Clear();
+                Debug.Log($"{Tag} cam={_flightId} UT={F(present)} event=shown-instant "
+                    + (!shown ? "state=present" : $"state={(wasShown ? "jump" : "start")} shownUt={F(instant)} behindS={F(present - instant)}"));
+            }
+            _runBegun = true;
+            _presentUt = present;
+            _shownUt = instant;
+            TakeOrder(instant);
+            _then = default;
+            _shownUndrawn = Api.UndrawnReason.None;
+            if (!shown) return;
+            _shownUndrawn = ShownCommandRules.Undrawn(LightTime.LightSpeed.HasValue, PicturePass.RecordFloorUt, instant, KnownThen(instant, present), true);
+            NoteUndrawn();
+        }
+
+        /* Whether how the feed was aimed and what it knew at `ut` were kept: the latter always under truth, and under a world model while its view then is. */
+        private bool KnownThen(double ut, double present)
+        {
+            if (!CommandOrders.KnownAt(_flightId, ut)) return false;
+            var store = _authority != null ? _authority.WorldModel : null;
+            if (store == null) return true;
+            store.Capture(Time.frameCount, present);
+            return store.TryViewAt(ut, out _);
+        }
+
+        /* ICommand.DrawableAt for this camera at the earlier instant `ut`, judged at the site it stands at now. */
+        internal Api.UndrawnReason DrawableAt(double ut, double present)
+        {
+            var site = _mount.Site;
+            bool placed = !site.HasVantage || TryCraftThen(site.VantagePersistentId, ut, out _, out _);
+            return ShownCommandRules.Undrawn(LightTime.LightSpeed.HasValue, PicturePass.RecordFloorUt, ut, KnownThen(ut, present), placed);
+        }
+
+        private Api.UndrawnReason _undrawnLogged;
+
+        /* Said once per change, so a black run in the feed can be read from the log. */
+        private void NoteUndrawn()
+        {
+            if (_shownUndrawn == _undrawnLogged) return;
+            _undrawnLogged = _shownUndrawn;
+            Debug.Log($"{Tag} cam={_flightId} UT={F(_presentUt)} event=shown-undrawn reason={(_shownUndrawn == Api.UndrawnReason.None ? "none" : FrameShown.ReasonText(_shownUndrawn))}"
+                + (Shown ? $" shownUt={F(_shownUt)}" : ""));
+        }
+
+        /* The feed's source answers as it knew the world at `ut`; NaN for the present. */
+        private void KnowAt(double ut)
+        {
+            if (_known is FeedFixSource feed) feed.KnowAt(ut);
+        }
+
+        /* Where the craft the lens rides was at `ut`, from the history, in the world a picture of that instant is drawn in, and the body it was about. */
+        private bool TryVantageThen(CommandCameraSite site, double ut, out Vector3d world, out CelestialBody body, out string source)
+        {
+            world = default;
+            source = "history";
+            if (!TryCraftThen(site.VantagePersistentId, ut, out var at, out body)) return false;
+            if (!BodiesThen.About(body, _presentUt, ut).TryPlace(body, at, ut, out at)) return false;
+            world = new Vector3d(at.X, at.Y, at.Z);
+            return true;
+        }
+
+        /* Craft `pid` at `ut` from the history (PicturePass.TryRecordedCraft). */
+        internal static bool TryCraftThen(uint pid, double ut, out DVec3 world, out CelestialBody body) =>
+            PicturePass.TryRecordedCraft(pid, ut, out world, out body);
 
         /* A label change with no move, when a host relabels the vantage the lens stands at. */
         internal void Relabel(string label) => _siteLabel = label;
@@ -1812,10 +2067,12 @@ namespace Kerbcast
         {
             _optics?.Idle();
             float now = Time.unscaledTime;
+            double present = Planetarium.GetUniversalTime();
+            BeginInstant(present, ShownInstant(present));
             Network?.Step(this, false);
             if (now - _solvedAt < PollStaleSeconds) return;
             if (_lastPrepare < 0 || now - _lastPrepare > FovSnapAfter) _frames.Learn(now - _solvedAt);
-            Solve(Planetarium.GetUniversalTime(), now, out _, out _, out _, out _, out _);
+            if (_shownUndrawn == Api.UndrawnReason.None) Solve(Shown ? _shownUt : present, now, out _, out _, out _, out _, out _);
         }
 
         /* The recorded transitions, oldest first, then the forecast camera-axis
@@ -1826,7 +2083,8 @@ namespace Kerbcast
             _trackEvents.Clear();
             for (int i = 0; i < _events.Count; i++) _trackEvents.Add(_events[i]);
             _forecastCount = 0;
-            if (!HasFix || _events.Count == 0) return _trackEvents;
+            /* An earlier instant has no forecast: the motions it would run on are the present's. */
+            if (!HasFix || _events.Count == 0 || Shown) return _trackEvents;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
@@ -1909,24 +2167,48 @@ namespace Kerbcast
             return false;
         }
 
-        public RigFrame PrepareRender(KerbcastCamera cam)
+        public RigFrame PrepareRender(KerbcastCamera cam) => PrepareAt(cam, double.NaN, out _);
+
+        /*
+         * PrepareRender for the earlier instant `shownUt`. Blank with
+         * `undrawn` set when the instant cannot be drawn, for the camera to
+         * send black with that reason; Blank with None for a blank the present
+         * orders, as PrepareRender's.
+         */
+        public RigFrame PrepareShown(KerbcastCamera cam, double shownUt, out Api.UndrawnReason undrawn) => PrepareAt(cam, shownUt, out undrawn);
+
+        private RigFrame PrepareAt(KerbcastCamera cam, double instant, out Api.UndrawnReason undrawn)
         {
+            undrawn = Api.UndrawnReason.None;
             var site = _mount.Site;
             var anchor = _mount.PartTransform;
             if (anchor == null) return RigFrame.Skip;
 
             float now = Time.unscaledTime;
+            double present = Planetarium.GetUniversalTime();
+            BeginInstant(present, instant);
             /* Before the solve, so a cut lands whole on this frame: the pose, the picture and the label all come from the new site. */
             Network?.Step(this, false);
             site = _mount.Site;
             UpdateStationTerrain(site, now);
             double dt = _lastPrepare < 0 ? double.MaxValue : now - _lastPrepare;
             _lastPrepare = now;
-            double ut = Planetarium.GetUniversalTime();
+            double ut = Shown ? _shownUt : present;
             _frameUt = ut;
             _poseValid = false;
+            if (_shownUndrawn != Api.UndrawnReason.None)
+            {
+                undrawn = _shownUndrawn;
+                return RigFrame.Blank;
+            }
 
             bool solved = Solve(ut, now, out var station, out var aim, out var localUp, out var north, out var occluder);
+            NoteUndrawn();
+            if (_shownUndrawn != Api.UndrawnReason.None)
+            {
+                undrawn = _shownUndrawn;
+                return RigFrame.Blank;
+            }
             if (Blank != null)
             {
                 TakeFrameState();
@@ -2380,7 +2662,7 @@ namespace Kerbcast
            place. */
         private void UpdateStationBodyMesh(KerbcastCamera cam, DVec3 station, double ut, double d)
         {
-            var body = _mount.Site.Body;
+            var body = LensBody;
             bool stock = cam.Picture.TerrainLocal(body, station);
             var r = stock && body.scaledBody != null ? body.scaledBody.GetComponent<Renderer>() : null;
             cam.RigStockFaderRenderer = r;
@@ -2529,7 +2811,7 @@ namespace Kerbcast
         private void DrawStationGround(KerbcastCamera cam)
         {
             var scaled = cam.ScaledLayer;
-            var body = _mount.Site.Body;
+            var body = LensBody;
             _lensOnScaledGround = false;
             if (scaled == null || body == null || !_poseValid) return;
             var toCentre = ToD(body.position) - _poseEye;
@@ -2557,7 +2839,7 @@ namespace Kerbcast
         /* Dims the scaled ground under a lens standing on it by the daylight there (ScaledGroundDaylight), from the Sun's light as it is aimed for this render. */
         private void DimScaledGround()
         {
-            var body = _mount.Site.Body;
+            var body = LensBody;
             var sun = Sun.Instance != null ? Sun.Instance.transform : null;
             if (!_lensOnScaledGround || body == null || body.scaledBody == null || sun == null) return;
             var toSun = sun.forward * -1f;
@@ -2582,7 +2864,7 @@ namespace Kerbcast
             DrawStationGround(cam);
             DimScaledGround();
             _afgOverridden = null;
-            var body = _mount.Site.Body;
+            var body = LensBody;
             var afg = body != null ? body.afg : null;
             var scaled = cam.ScaledLayer;
             if (afg == null || afg.planet == null || afg.planet.scaledBody == null || afg.mainCamera == null || scaled == null) return;
@@ -2623,7 +2905,7 @@ namespace Kerbcast
         {
             if (!_opticsBegun) return;
             _opticsBegun = false;
-            var home = _poseValid ? _mount.Site.StationBody : null;
+            var home = !_poseValid ? null : Shown ? LensBody : _mount.Site.StationBody;
             var toHome = home != null ? ToD(home.position) - _poseEye : default;
             _optics.EndScaled(cam.ScaledLayer, cam.NearLayer != null ? cam.NearLayer.targetTexture : null, _opticsFrame, home, toHome, cam.Picture);
         }
@@ -2644,7 +2926,7 @@ namespace Kerbcast
            re-renders the frame as it was. */
         public void OnScaledProbe(KerbcastCamera cam, Color asRendered)
         {
-            var body = _mount.Site.Body;
+            var body = LensBody;
             var atmo = body != null && body.afg != null ? body.afg.GetComponent<Renderer>() : null;
             string stockInputs = "n/a", noAtmo = "n/a";
             bool atmoWas = atmo != null && atmo.enabled;
@@ -3002,7 +3284,7 @@ namespace Kerbcast
         private double TargetAltitude(DVec3 target)
         {
             var b = FlightGlobals.GetBodyByName(_targetBody ?? "");
-            return b != null ? (target - ToD(b.position)).Magnitude - b.Radius : double.NaN;
+            return b != null ? (target - CentreAt(b, _shownUt)).Magnitude - b.Radius : double.NaN;
         }
 
         /* Krakensbane's singleton is private and its static accessor throws
@@ -3119,13 +3401,13 @@ namespace Kerbcast
             over = _authority != null ? _authority.OpticsFor(_flightId) : OpticsKnobs.Unset;
             knobs = over.Over(_lens.Defaults);
 
-            var body = _mount.Site.StationBody;
+            var body = Shown ? LensBody : _mount.Site.StationBody;
             air = body != null ? CommandCameraOptics.AirAt(body, (station - ToD(body.position)).Magnitude) : 0;
             double sunElev = double.NaN;
             var sun = Planetarium.fetch != null ? Planetarium.fetch.Sun : null;
             if (sun != null && sun != body)
             {
-                var toSun = (ToD(sun.position) - station).Normalized;
+                var toSun = (CentreAt(sun, _shownUt) - station).Normalized;
                 sunElev = Math.Asin(Math.Max(-1.0, Math.Min(1.0, DVec3.Dot(toSun, localUp)))) * 180.0 / Math.PI;
             }
             return OpticsModel.Assess(new OpticsSite

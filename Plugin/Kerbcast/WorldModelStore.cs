@@ -30,6 +30,80 @@ namespace Kerbcast
         public long Tenure;
     }
 
+    /* A view feeds read from FromUt until the next one's, and the memory it takes, its text table apart. */
+    internal struct PastView
+    {
+        public double FromUt;
+        public long Bytes;
+        public WorldModelView View;
+    }
+
+    /* Past views in the order of their FromUt, taken from either end. */
+    internal sealed class PastViewRing
+    {
+        /* An entry's own room, doubled for the ring's spare half. */
+        public const int EntryBytes = 80;
+
+        private PastView[] _views = new PastView[16];
+        private int _head;
+
+        public int Count { get; private set; }
+        public long Bytes { get; private set; }
+
+        private int Slot(int i) => (_head + i) & (_views.Length - 1);
+
+        public ref readonly PastView this[int i] => ref _views[Slot(i)];
+
+        public void PushBack(in PastView v)
+        {
+            if (Count == _views.Length)
+            {
+                var views = new PastView[Count * 2];
+                for (int i = 0; i < Count; i++) views[i] = _views[Slot(i)];
+                _views = views;
+                _head = 0;
+            }
+            _views[Slot(Count++)] = v;
+            Bytes += v.Bytes;
+        }
+
+        public PastView PopFront()
+        {
+            var v = Take(_head);
+            _head = Slot(1);
+            Count--;
+            return v;
+        }
+
+        public PastView PopBack()
+        {
+            var v = Take(Slot(Count - 1));
+            Count--;
+            return v;
+        }
+
+        private PastView Take(int slot)
+        {
+            var v = _views[slot];
+            _views[slot] = default;
+            Bytes -= v.Bytes;
+            return v;
+        }
+
+        /* The last view starting at or before `ut`, -1 for none. */
+        public int LastFrom(double ut)
+        {
+            int lo = 0, hi = Count - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if (_views[Slot(mid)].FromUt <= ut) lo = mid + 1;
+                else hi = mid - 1;
+            }
+            return hi;
+        }
+    }
+
     /*
      * The holder's world model for one scene: who may publish, the snapshot
      * feeds read, and the rules that fail it closed.
@@ -86,6 +160,35 @@ namespace Kerbcast
         private readonly Dictionary<string, SiteKind> _siteKinds = new Dictionary<string, SiteKind>(StringComparer.Ordinal);
         private readonly HashSet<string> _clashes = new HashSet<string>(StringComparer.Ordinal);
         private double _lastUt = double.NaN;
+
+        /* Main thread: the views captured within KeepS of the last capture, the one in force at its start included. Every view of the last RecentS is in _recent; _older, before them all, holds those that still tell something once older. */
+        private readonly PastViewRing _older = new PastViewRing();
+        private readonly PastViewRing _recent = new PastViewRing();
+        private long _textBytes;
+        /* A view other than truth was let go or not kept, so truth no longer answers for before the first view kept. */
+        private bool _modelForgotten;
+        private bool _cutLogged;
+        /* Snapshots handed out for an earlier instant, whose paths go once a frame passes without a read. */
+        private readonly List<WorldModelSnapshot> _lent = new List<WorldModelSnapshot>();
+
+        /* Game seconds the views feeds read are kept for, so a camera showing an earlier instant reads what was known then; null or 0 keeps none. */
+        public Func<double> KeepS { get; set; }
+
+        /* A body by its index, to tell a craft corrected from one that flew on; without it conics that differ at all are each kept. */
+        public Func<int, KinematicsBody> BodyOf { get; set; }
+
+        /* Every view this recent, in game seconds, is kept. */
+        public const double RecentS = 120.0;
+        /* An older view answers at most this long, in game seconds, for views let go after it. */
+        public const double MaxGapS = 10.0;
+        /* The memory the kept views may take, the same as the light history's; past it the oldest go before KeepS. */
+        public const long DefaultPastLimitBytes = 64L * 1024 * 1024;
+
+        public long PastLimitBytes { get; set; } = DefaultPastLimitBytes;
+
+        /* Views kept for earlier instants and the memory they take, for tests and the log. */
+        public int PastViews => _older.Count + _recent.Count;
+        public long PastBytes => _older.Bytes + _recent.Bytes + _textBytes;
 
         /* `bind` receives each accepted snapshot's site bindings, on the publisher's thread. */
         public WorldModelStore(Action<string> log, Action<IReadOnlyDictionary<string, string>> bind)
@@ -178,6 +281,8 @@ namespace Kerbcast
             lock (_gate) _closed = true;
             EndTenure();
             Memos.Clear();
+            ForgetAll();
+            _lent.Clear();
         }
 
         /* Main thread: a game-state load. The snapshot is invalid until a
@@ -196,7 +301,11 @@ namespace Kerbcast
             _capturedFrame = frame;
             long f = Interlocked.Increment(ref _frame);
             Recycle(f);
-            if (!double.IsNaN(_lastUt) && ut < _lastUt) Invalidate($"UT went back from {_lastUt:F3} to {ut:F3}");
+            if (!double.IsNaN(_lastUt) && ut < _lastUt)
+            {
+                Invalidate($"UT went back from {_lastUt:F3} to {ut:F3}");
+                ForgetAfter(ut);
+            }
             _lastUt = ut;
             lock (_gate)
             {
@@ -211,8 +320,168 @@ namespace Kerbcast
                 else _view = new WorldModelView { Mode = _invalid ? WorldModelMode.Stale : WorldModelMode.Model, Snapshot = snap, Tenure = _tenure };
             }
             if (_view.Snapshot != null) _view.Snapshot.ReaderThread = Environment.CurrentManagedThreadId;
+            Remember(ut);
             return _view;
         }
+
+        /*
+         * Main thread: the view feeds read at game time `ut`, as a camera
+         * showing that instant must read it, from the views kept since. Call
+         * after this frame's Capture. Before the earliest kept view, that view
+         * still answers while it is truth, which needs no record of what was
+         * known; a model's does not, nor does truth once a model's view from
+         * before it has been let go. False when no kept view answers.
+         */
+        public bool TryViewAt(double ut, out WorldModelView view)
+        {
+            view = default;
+            if (double.IsNaN(ut) || PastViews == 0) return false;
+            var ring = _recent.Count > 0 && _recent[0].FromUt <= ut ? _recent : _older;
+            int i = ring.LastFrom(ut);
+            if (i >= 0)
+            {
+                view = ring[i].View;
+                Lend(view.Snapshot);
+                return true;
+            }
+            var first = (_older.Count > 0 ? _older : _recent)[0].View;
+            if (first.Mode != WorldModelMode.Truth || _modelForgotten) return false;
+            view = first;
+            return true;
+        }
+
+        private void Lend(WorldModelSnapshot s)
+        {
+            if (s == null || ReferenceEquals(s, _view.Snapshot)) return;
+            if (s.LentAt == 0) _lent.Add(s);
+            s.LentAt = Interlocked.Read(ref _frame);
+        }
+
+        /* The paths of a past snapshot no one read last frame go: they are as big as its records, and a later read builds them again. */
+        private void DropUnreadPaths()
+        {
+            long last = Interlocked.Read(ref _frame) - 1;
+            for (int i = _lent.Count - 1; i >= 0; i--)
+            {
+                var s = _lent[i];
+                if (s.LentAt >= last) continue;
+                s.LentAt = 0;
+                if (!ReferenceEquals(s, _view.Snapshot)) s.DropPaths();
+                _lent[i] = _lent[_lent.Count - 1];
+                _lent.RemoveAt(_lent.Count - 1);
+            }
+        }
+
+        /* The view just captured joins the kept ones when it differs from the last, and those no longer needed are let go. */
+        private void Remember(double ut)
+        {
+            DropUnreadPaths();
+            double keep = KeepS != null ? KeepS() : 0;
+            if (!(keep > 0) || double.IsNaN(ut))
+            {
+                _modelForgotten |= _view.Mode != WorldModelMode.Truth || PastViews > 0;
+                ForgetAll();
+                return;
+            }
+            var newest = _recent.Count > 0 ? _recent : _older;
+            if (newest.Count == 0 || !SameView(newest[newest.Count - 1].View, _view)) Join(newest, ut);
+            while (_recent.Count > 1 && (_recent[1].FromUt <= ut - RecentS || _recent.Bytes > PastLimitBytes / 2)) Age(keep);
+            while (PastViews > 1 && SecondFromUt <= ut - keep) DropOldest();
+            if (PastBytes <= PastLimitBytes) return;
+            while (PastViews > 1 && PastBytes > PastLimitBytes) DropOldest();
+            if (_cutLogged) return;
+            _cutLogged = true;
+            _log?.Invoke($"[Kerbcast][WORLD] views kept for earlier instants reached {PastLimitBytes / (1024 * 1024)} MB: they go back {ut - OldestFromUt:F0} s of the {keep:F0} s asked for (logged once)");
+        }
+
+        private double OldestFromUt => (_older.Count > 0 ? _older : _recent)[0].FromUt;
+
+        private double SecondFromUt => _older.Count > 1 ? _older[1].FromUt : _recent[_older.Count > 0 ? 0 : 1].FromUt;
+
+        private void Join(PastViewRing newest, double ut)
+        {
+            var snap = _view.Snapshot;
+            if (newest.Count > 0)
+            {
+                var last = newest[newest.Count - 1];
+                var before = last.View.Snapshot;
+                if (snap != null && before != null && !ReferenceEquals(snap, before))
+                {
+                    snap.ShareText(before);
+                    if (before.LentAt == 0) snap.TakePaths(before);
+                }
+                else if (before != null && snap == null && before.LentAt == 0) before.DropPaths();
+                /* Game time stood still, so the last view answers for no instant. */
+                if (last.FromUt == ut) Forget(newest.PopBack());
+            }
+            long bytes = PastViewRing.EntryBytes;
+            if (snap != null)
+            {
+                snap.Kept = true;
+                bytes += snap.Bytes;
+                if (snap.Text.Views++ == 0) _textBytes += snap.Text.Bytes;
+            }
+            _recent.PushBack(new PastView { FromUt = ut, View = _view, Bytes = bytes });
+        }
+
+        /*
+         * The first recent view grows old. It is let go when the one before
+         * can answer for it and the older views already hold their share: the
+         * memory left to them, spread evenly over the seconds they are kept.
+         * So a light model keeps every view, a heavy one keeps them further
+         * apart, and views kept for an event are made up for by the rest.
+         */
+        private void Age(double keep)
+        {
+            var view = _recent[0];
+            double until = _recent[1].FromUt;
+            if (_older.Count > 0)
+            {
+                var before = _older[_older.Count - 1];
+                double share = (view.FromUt - _older[0].FromUt) / Math.Max(1.0, keep - RecentS);
+                double budget = PastLimitBytes * 0.875 - _recent.Bytes - _textBytes;
+                if (_older.Bytes > budget * share && until - before.FromUt <= MaxGapS && StandsIn(before.View, view.View, until))
+                {
+                    Forget(_recent.PopFront());
+                    return;
+                }
+            }
+            _older.PushBack(_recent.PopFront());
+        }
+
+        private bool StandsIn(in WorldModelView a, in WorldModelView b, double untilUt) =>
+            a.Mode == b.Mode && a.Tenure == b.Tenure && a.Snapshot != null && b.Snapshot != null && a.Snapshot.StandsInFor(b.Snapshot, untilUt, BodyOf);
+
+        private void DropOldest()
+        {
+            var v = (_older.Count > 0 ? _older : _recent).PopFront();
+            _modelForgotten |= v.View.Mode != WorldModelMode.Truth;
+            Forget(v);
+        }
+
+        /* After a view has left its ring. */
+        private void Forget(in PastView v)
+        {
+            var text = v.View.Snapshot?.Text;
+            if (text != null && --text.Views == 0) _textBytes -= text.Bytes;
+        }
+
+        private void ForgetAll()
+        {
+            while (_older.Count > 0) Forget(_older.PopBack());
+            while (_recent.Count > 0) Forget(_recent.PopBack());
+        }
+
+        /* Game time went back to `ut`: what was read after it never happened. */
+        private void ForgetAfter(double ut)
+        {
+            while (_recent.Count > 0 && _recent[_recent.Count - 1].FromUt > ut) Forget(_recent.PopBack());
+            while (_older.Count > 0 && _older[_older.Count - 1].FromUt > ut) Forget(_older.PopBack());
+        }
+
+        private static bool SameView(in WorldModelView a, in WorldModelView b) =>
+            a.Mode == b.Mode && a.Tenure == b.Tenure && ReferenceEquals(a.Snapshot, b.Snapshot)
+            && (a.Snapshot == null || a.Snapshot.Generation == b.Snapshot.Generation);
 
         /*
          * Main thread: a world model binds sites by key alone, so two sites of
@@ -402,7 +671,7 @@ namespace Kerbcast
                 var s = _toRecycle[i];
                 if (s.RetiredAt >= f) continue;
                 _toRecycle.RemoveAt(i);
-                if (_pool.Count < PoolCap) _pool.Push(s);
+                if (_pool.Count < PoolCap && !s.Kept) _pool.Push(s);
             }
         }
     }

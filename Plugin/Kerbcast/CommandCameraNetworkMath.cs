@@ -42,6 +42,8 @@ namespace Kerbcast
         Removed,
         /* No vantage can see the craft and the lens may not stay where it is (gone, unplaced, or inside a craft). */
         Unplaceable,
+        /* The host's clock asked for this vantage (ShownTime.SiteKey). */
+        Asked,
     }
 
     /* How a network holds after a cut. */
@@ -191,6 +193,7 @@ namespace Kerbcast
                 case CutReason.Fallback: return "fallback";
                 case CutReason.Removed: return "removed";
                 case CutReason.Unplaceable: return "unplaceable";
+                case CutReason.Asked: return "asked";
                 default: return "none";
             }
         }
@@ -232,6 +235,14 @@ namespace Kerbcast
             return best;
         }
 
+        /* The vantage at site `key` when it can see the craft; -1 when it cannot or is not in the list. */
+        public static int SeeingAt(string key, string[] keys, VantageState[] states, int count)
+        {
+            for (int i = 0; i < count; i++)
+                if (states[i] == VantageState.Ok && string.Equals(keys[i], key, StringComparison.Ordinal)) return i;
+            return -1;
+        }
+
         /* One KSP.log line per cut: from, to, why, and every vantage's state and score. */
         public static string CutLine(uint flightId, double ut, NetworkPick pick, int from, string[] labels, string[] keys,
             VantageState[] states, double[] scores, int count)
@@ -264,13 +275,15 @@ namespace Kerbcast
      * it named one) with no view. With sight it leaves early only for a
      * forecast loss, to a vantage clear through its own hold; otherwise it
      * holds for MinHoldUt game seconds and MinHoldRealSeconds real seconds
-     * after a cut, then moves only for a vantage MarginStops clearer.
+     * after a cut, then moves only for a vantage MarginStops clearer. A vantage
+     * the host asked for is stayed on while it can see, and no hold follows it.
      */
     internal sealed class NetworkSwitch
     {
         private double _cutUt = double.NaN;
         private double _cutReal = double.NaN;
         private bool _removed;
+        private bool _asked;
 
         public int Current { get; private set; } = -1;
         /* No vantage could see the craft at the last decision. */
@@ -278,12 +291,24 @@ namespace Kerbcast
         /* No vantage could even stand in at the last decision, so the feed has nowhere to show from. */
         public bool NothingPlaceable { get; private set; }
 
-        /* `clearAhead[i]` says vantage i stays clear through a hold from now; null when not forecast, which counts as clear. */
+        /* `clearAhead[i]` says vantage i stays clear through a hold from now; null when not forecast, which counts as clear. `asked` is the vantage the host asked for, which must see the craft; -1 for none. */
         public NetworkPick Decide(VantageState[] states, double[] scores, int count, int fallback, bool lossSoon,
-            bool[] clearAhead, double ut, double real, NetworkTuning tuning)
+            bool[] clearAhead, double ut, double real, NetworkTuning tuning, int asked = -1)
         {
             NothingPlaceable = FirstPlaceable(states, count) < 0;
+            if (asked < 0 && _asked)
+            {
+                _asked = false;
+                _cutUt = double.NaN;
+                _cutReal = double.NaN;
+            }
             if (count <= 0) return NetworkPick.Stay;
+            if (asked >= 0)
+            {
+                _asked = true;
+                NoView = false;
+                return asked == Current ? NetworkPick.Stay : new NetworkPick { Index = asked, Reason = CutReason.Asked };
+            }
             int best = NetworkMath.Best(states, scores, count, Current);
             if (Current < 0 || Current >= count)
             {
