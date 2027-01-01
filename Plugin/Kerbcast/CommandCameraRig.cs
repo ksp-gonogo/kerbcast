@@ -2112,12 +2112,37 @@ namespace Kerbcast
                     var com = rotation * new Vector3(parts.ComX, parts.ComY, parts.ComZ) * (float)p.PlanScale;
                     at = at - new DVec3(com.x, com.y, com.z);
                 }
-                _standIn.Place(p.Lit && !p.Blocked, at, rotation, (float)p.PlanScale);
+                var light = CommandCameraMath.StandInLit(p.Lit, p.Blocked);
+                _standIn.ShadeLayer = ShadeLayerFor(light, ut, p.Distance);
+                _standIn.Place(light != StandInLight.Hidden, at, rotation, (float)p.PlanScale);
                 if (parts != null) _standIn.FaceAir(_drawn.ShownPid, _drawn.ShownUt);
                 NoteModelMode(ut, p.Distance, p.PlanDistance, p.PlanScale);
             }
             /* The pass leaves the subject to the rig only when the rig has something to draw it with. */
             if (p.StandIn && (p.Model ? _modelShown : _marker != null)) _cam.Picture.RigDraws(new RigDrawn(_drawn.PersistentId, _drawn.ShownPast ? _drawn.ShownPid : 0));
+        }
+
+        private static readonly int[] s_spares = new int[32];
+        private StandInLight _loggedLight = StandInLight.Sunlit;
+        private int _loggedShadeLayer = -1;
+
+        /* The layer the model is drawn on in shade, the first one spare; -1 for the scene's light, in shade too when none is spare. */
+        private int ShadeLayerFor(StandInLight light, double ut, double distance)
+        {
+            int layer = -1;
+            if (light == StandInLight.Shade)
+            {
+                int n = SystemLights.Spares(s_spares);
+                layer = n > 0 ? s_spares[0] : -1;
+            }
+            if (light != _loggedLight || layer != _loggedShadeLayer)
+            {
+                _loggedLight = light;
+                _loggedShadeLayer = layer;
+                Debug.Log($"{Tag} cam={_flightId} UT={F(ut)} d={distance:F0} event=model-light {light.ToString().ToLowerInvariant()}"
+                    + (light == StandInLight.Shade ? layer >= 0 ? $" layer={layer}" : " layer=none (no spare layer: drawn in the scene's light)" : ""));
+            }
+            return layer;
         }
 
         /* The model's panels, legs, doors and variants as they were at the instant drawn, or as the save has them. */
@@ -2155,7 +2180,7 @@ namespace Kerbcast
         private void FinishDrawn(KerbcastCamera cam, double ut, DVec3 station, Quaternion lensRotation, DrawnPlan p)
         {
             DecideStandIn(cam, ut, station, ref p);
-            UpdateSubpixel(cam, ut, p.Distance, p.PlanDistance, p.PlanScale, p.Blocked, p.Lit, p.Model);
+            UpdateSubpixel(cam, ut, p.Distance, p.PlanDistance, p.PlanScale, p.Blocked, p.Model);
 
             _plan = CommandCameraMath.PlanClips(p.PlanDistance, _drawn.Radius * p.PlanScale, p.Blocked, _hasFar, _wasSplit,
                 _nearNativeNear, _nearNativeFar, _farNativeNear, _farNativeFar);
@@ -2761,7 +2786,7 @@ namespace Kerbcast
         /* Chooses between drawing the model in the frame's layers and through
            the sub-pixel camera, from its true angular size in pixels. */
         private void UpdateSubpixel(KerbcastCamera cam, double ut, double distance, double planDistance, double planScale,
-            bool occluded, bool lit, bool standIn)
+            bool occluded, bool standIn)
         {
             _subpixelActive = false;
             if (_standIn == null || _subpixel == null || !standIn)
@@ -2785,7 +2810,7 @@ namespace Kerbcast
             _subpixelAcross = across;
             bool sub = across < below;
             _standIn.SubpixelMode = sub;
-            _subpixelActive = sub && across >= SubpixelFloorPx && lit && !occluded;
+            _subpixelActive = CommandCameraMath.SubpixelDrawn(sub, across, SubpixelFloorPx, occluded);
             double span = CommandCameraMath.ClipSpan(_standIn.Radius * planScale);
             _subpixelNear = (float)Math.Max(0.05, planDistance - span);
             _subpixelFar = (float)(planDistance + span);

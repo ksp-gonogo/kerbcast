@@ -81,6 +81,14 @@ namespace Kerbcast
     }
 
     /* What a craft aim's view follows this solve; see SubjectWait. */
+    public enum StandInLight
+    {
+        Hidden,
+        Sunlit,
+        /* In a body's shadow: the scene's ambient light and the craft's own lamps light it. */
+        Shade,
+    }
+
     public enum SubjectAimMode
     {
         /* The subject, where it is known to be. */
@@ -1164,6 +1172,14 @@ namespace Kerbcast
          */
         public static bool ShowsModel(bool decided, bool modelMatches, bool modelSetting, bool sizeGuessed) =>
             decided && modelMatches && (modelSetting || !sizeGuessed);
+
+        /* How a rig's stand-in is lit where it is drawn: left out only behind a body, and in a body's shadow lit by all but the Sun. */
+        public static StandInLight StandInLit(bool sunlit, bool blocked) =>
+            blocked ? StandInLight.Hidden : sunlit ? StandInLight.Sunlit : StandInLight.Shade;
+
+        /* Whether the sub-pixel camera draws a model `acrossPx` wide: in shade too, as dim as the model it draws. */
+        public static bool SubpixelDrawn(bool subpixel, double acrossPx, double floorPx, bool blocked) =>
+            subpixel && acrossPx >= floorPx && !blocked;
 
         /* Whether the whole sphere fits inside the frame height at the widest
            field the camera allows. */

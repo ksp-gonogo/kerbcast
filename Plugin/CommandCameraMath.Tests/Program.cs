@@ -2306,5 +2306,15 @@ Check(Near(CommandCameraMath.SceneryRayM(500, 0.01, 5000, 300), 250, 1e-9), "a c
 Check(CommandCameraMath.SceneryRayM(1.5, 0, 5000, 300) == 0, "a craft at the lens: nothing to test");
 Check(CommandCameraMath.SceneryRayM(double.NaN, 0, 5000, 300) == 0, "no range: nothing to test");
 
+/* How a rig's stand-in is lit: a craft in a body's shadow is still drawn, lit by all but the Sun. */
+Check(CommandCameraMath.StandInLit(true, false) == StandInLight.Sunlit, "stand-in in sunlight: lit by the Sun");
+Check(CommandCameraMath.StandInLit(false, false) == StandInLight.Shade, "stand-in in a body's shadow: drawn, in shade");
+Check(CommandCameraMath.StandInLit(true, true) == StandInLight.Hidden, "stand-in behind a body: left out");
+Check(CommandCameraMath.StandInLit(false, true) == StandInLight.Hidden, "stand-in behind a body in its shadow: left out");
+Check(CommandCameraMath.SubpixelDrawn(true, 2.0, 0.5, false), "sub-pixel model in shade or sun: drawn, as dim as the model");
+Check(!CommandCameraMath.SubpixelDrawn(true, 0.2, 0.5, false), "sub-pixel model under the floor: too faint to draw");
+Check(!CommandCameraMath.SubpixelDrawn(true, 2.0, 0.5, true), "sub-pixel model behind a body: left out");
+Check(!CommandCameraMath.SubpixelDrawn(false, 2.0, 0.5, false), "a model drawn directly: not through the sub-pixel camera");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

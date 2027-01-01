@@ -53,6 +53,13 @@ namespace Kerbcast
            draws it, the frame's own layers do not. */
         internal bool SubpixelMode { get; set; }
 
+        /* A layer nothing else draws, to draw the model on out of the Sun's light while it is in a body's shadow; -1 draws it in the scene's light. */
+        internal int ShadeLayer { get; set; } = -1;
+        private Camera _shadeCamera;
+        private int _shadeCameraMask;
+        private Light _shadeSun;
+        private int _shadeSunMask;
+
         public uint PersistentId { get; }
         /* The history's parts it shows; null when built from the save. */
         public Composition Parts { get; private set; }
@@ -707,6 +714,44 @@ namespace Kerbcast
             Light(v);
         }
 
+        /*
+         * Around one camera's render of a command camera's own model. In
+         * shade the model is moved to ShadeLayer, which the camera is made to
+         * draw and the Sun's light is made to leave out, so the scene's ambient
+         * light and the craft's own lamps light it as they would the craft.
+         */
+        internal void BeginRender(Camera cam, bool subpixelPass)
+        {
+            bool shown = _show && subpixelPass == SubpixelMode;
+            var sun = Sun.Instance != null ? Sun.Instance.sunLight : null;
+            if (shown && ShadeLayer >= 0 && cam != null && _shadeCamera == null)
+            {
+                int bit = 1 << ShadeLayer;
+                MoveTo(ShadeLayer);
+                _shadeCamera = cam;
+                _shadeCameraMask = cam.cullingMask;
+                cam.cullingMask |= bit;
+                if (sun != null)
+                {
+                    _shadeSun = sun;
+                    _shadeSunMask = sun.cullingMask;
+                    sun.cullingMask &= ~bit;
+                }
+            }
+            SetVisible(true, subpixelPass);
+        }
+
+        internal void EndRender(bool subpixelPass)
+        {
+            SetVisible(false, subpixelPass);
+            if (_shadeCamera == null) return;
+            _shadeCamera.cullingMask = _shadeCameraMask;
+            _shadeCamera = null;
+            if (_shadeSun != null) _shadeSun.cullingMask = _shadeSunMask;
+            _shadeSun = null;
+            MoveBack();
+        }
+
         /* The craft's own lamps, lighting only the layer the model was moved to, and only while it is shown there. */
         private void Light(bool on)
         {
@@ -754,6 +799,8 @@ namespace Kerbcast
 
         public void Dispose()
         {
+            /* The camera's mask and the Sun's are shared: a model gone mid-render still hands them back. */
+            if (_shadeCamera != null) EndRender(SubpixelMode);
             foreach (var h in _hooks) if (h != null) UnityEngine.Object.Destroy(h);
             _hooks.Clear();
             for (int i = 0; i < _poses.Count; i++) if (_poses[i].Fairs) _poses[i].DropPanels();
@@ -845,7 +892,14 @@ namespace Kerbcast
         internal CommandCameraTargetModel Model;
         internal bool Subpixel;
 
-        private void OnPreCull() => Model?.SetVisible(true, Subpixel);
-        private void OnPostRender() => Model?.SetVisible(false, Subpixel);
+        private Camera _camera;
+
+        private void OnPreCull()
+        {
+            if (_camera == null) _camera = GetComponent<Camera>();
+            Model?.BeginRender(_camera, Subpixel);
+        }
+
+        private void OnPostRender() => Model?.EndRender(Subpixel);
     }
 }
