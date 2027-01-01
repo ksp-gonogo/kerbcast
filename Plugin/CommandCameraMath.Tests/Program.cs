@@ -2316,5 +2316,46 @@ Check(!CommandCameraMath.SubpixelDrawn(true, 0.2, 0.5, false), "sub-pixel model 
 Check(!CommandCameraMath.SubpixelDrawn(true, 2.0, 0.5, true), "sub-pixel model behind a body: left out");
 Check(!CommandCameraMath.SubpixelDrawn(false, 2.0, 0.5, false), "a model drawn directly: not through the sub-pixel camera");
 
+/* The uncertainty a view frames: a record-rate sawtooth held so the zoom does not pulse with it. */
+{
+    var hold = new UncertaintyHold();
+    double heldMin = double.MaxValue, heldMax = 0, rawMin = double.MaxValue, rawMax = 0;
+    bool neverUnder = true;
+    const double Record = 0.52, Dt = 1.0 / 60;
+    for (int i = 0; i <= 30 * 60; i++)
+    {
+        double t = i * Dt;
+        double raw = 40 + 60 * ((t % Record) / Record);
+        double held = hold.Step(raw, t, 1.0);
+        if (held < raw - 1e-9) neverUnder = false;
+        if (t < 20) continue;
+        heldMin = Math.Min(heldMin, held);
+        heldMax = Math.Max(heldMax, held);
+        rawMin = Math.Min(rawMin, raw);
+        rawMax = Math.Max(rawMax, raw);
+    }
+    Check(neverUnder, "uncertainty hold: never frames less than the source gives");
+    Check((heldMax - heldMin) < 0.2 * (rawMax - rawMin), $"uncertainty hold: a record-rate sawtooth swings {heldMax - heldMin:F1} m held against {rawMax - rawMin:F1} m raw");
+    Check(heldMax <= rawMax + 1e-9, "uncertainty hold: never above the largest the source gave");
+
+    var step = new UncertaintyHold();
+    step.Step(10, 0, 1.0);
+    Check(step.Step(50, 0.1, 1.0) == 50, "uncertainty hold: a rise is taken at once");
+    double fell = step.Step(0, 0.6, 1.0);
+    Check(Near(fell, 50 * Math.Exp(-0.5 / UncertaintyHold.FallTauS), 1e-9), "uncertainty hold: a fall is eased, not taken at once");
+    double eased = 50;
+    var slow = new UncertaintyHold();
+    slow.Step(50, 0, 1.0);
+    for (int i = 1; i <= 150; i++) eased = slow.Step(0, i * Dt, 1.0);
+    Check(Near(eased, 50 * Math.Exp(-150 * Dt / UncertaintyHold.FallTauS), 1e-6), "uncertainty hold: falls with its time constant over many frames");
+    Check(slow.Step(5, 150 * Dt + 2.0, 1.0) == 5, "uncertainty hold: a gap past the snap takes the raw value");
+    slow.Reset();
+    Check(slow.Value == 0 && slow.Step(3, 100, 1.0) == 3, "uncertainty hold: a reset starts from the raw value");
+    Check(Near(slow.Step(double.NaN, 100.1, 1.0), 3 * Math.Exp(-0.1 / UncertaintyHold.FallTauS), 1e-9), "uncertainty hold: no uncertainty given eases toward none");
+    var inf = new UncertaintyHold();
+    inf.Step(double.PositiveInfinity, 0, 1.0);
+    Check(inf.Step(8, 0.1, 1.0) == 8, "uncertainty hold: an unbounded value is not held over a bounded one");
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

@@ -166,6 +166,41 @@ namespace Kerbcast
     }
 
     /*
+     * A world model's uncertainty as a view frames it. The raw value grows
+     * with the time since its source's record and drops at each new one, a
+     * sawtooth the zoom would follow at the record rate. Held, it rises at
+     * once, so the view never frames less than the source allows, and falls
+     * with FallTauS, so the drops barely move it. A gap over `snapAfter`, as
+     * when the feed resumes, takes the raw value as it is; the caller resets
+     * it for a new subject, aim or vantage.
+     */
+    public sealed class UncertaintyHold
+    {
+        public const double FallTauS = 2.5;
+        private double _held = double.NaN;
+        private double _at = double.NaN;
+
+        public double Value => double.IsNaN(_held) ? 0 : _held;
+
+        public void Reset()
+        {
+            _held = double.NaN;
+            _at = double.NaN;
+        }
+
+        /* Takes the raw uncertainty `raw` at real time `now`, seconds, and returns the held one. */
+        public double Step(double raw, double now, double snapAfter)
+        {
+            if (double.IsNaN(raw) || raw < 0) raw = 0;
+            double dt = now - _at;
+            if (double.IsNaN(_held) || double.IsInfinity(_held) || raw >= _held || !(dt >= 0) || dt > snapAfter) _held = raw;
+            else _held = raw + (_held - raw) * Math.Exp(-dt / FallTauS);
+            _at = now;
+            return _held;
+        }
+    }
+
+    /*
      * A subject's framing as the picture eases onto it, as tangents of the
      * subject's half-angle. The field and the bracket are both taken from
      * these eased values, never from the raw framing, so the bracket frames

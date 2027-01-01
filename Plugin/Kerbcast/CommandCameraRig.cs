@@ -447,8 +447,12 @@ namespace Kerbcast
         /* What the view frames: the subject's radius, how far from the aim a
            craft aim's subject may be (the source's uncertainty, centred on
            the aim), and the operator's margin. */
-        private double FramingRadius => KnownRadius + (AimIsCraft ? _knownUncertainty : 0.0) + FramingMargin;
+        private double FramingRadius => KnownRadius + (AimIsCraft ? _framingUncertainty : 0.0) + FramingMargin;
+        /* The source's uncertainty as it gives it, and as the view and the bracket frame it (UncertaintyHold). */
         private double _knownUncertainty;
+        private double _framingUncertainty;
+        private readonly UncertaintyHold _uncertaintyHold = new UncertaintyHold();
+        private AimKey _uncertaintyKey;
 
         /* The subject's framing sphere centre from its CoM, eased; the view looks there, plus any handover offset still easing, while everything else keeps the CoM. */
         private DVec3 _viewOffset;
@@ -476,7 +480,7 @@ namespace Kerbcast
         /* What the view and the bracket frame at `distance` from the CoM: the shape when known, otherwise a sphere of FramingRadius about the CoM. */
         private void Framed(double distance, Shape shape, out double radius, out double range)
         {
-            radius = shape.Known ? shape.Half + _knownUncertainty + FramingMargin : FramingRadius;
+            radius = shape.Known ? shape.Half + _framingUncertainty + FramingMargin : FramingRadius;
             range = shape.Known ? distance + DVec3.Dot(shape.Centre, _solveForward) : distance;
         }
 
@@ -702,6 +706,9 @@ namespace Kerbcast
 
             var subject = PlacedSubject(ut, station, body);
             _knownUncertainty = subject.Positioned && subject.UncertaintyM > 0 ? subject.UncertaintyM : 0.0;
+            if (_uncertaintyKey.Changed(_aim, _known.SubjectPersistentId, site.VantagePersistentId, _siteGeneration) || !subject.Positioned)
+                _uncertaintyHold.Reset();
+            _framingUncertainty = _uncertaintyHold.Step(_knownUncertainty, Time.realtimeSinceStartup, FovSnapAfter);
             _subjectRead = true;
             _subjectState = subject.State;
             _subjectRefusalCode = subject.RefusalCode;
@@ -1971,7 +1978,7 @@ namespace Kerbcast
                 _framingSubject = subject;
                 _framingVantage = vantage;
                 _framingSite = _siteGeneration;
-                double certain = framedRadius - (AimIsCraft ? _knownUncertainty : 0.0);
+                double certain = framedRadius - (AimIsCraft ? _framingUncertainty : 0.0);
                 _fov = _framing.Step(CommandCameraMath.FramingTan(framedRadius, framedRange),
                     CommandCameraMath.FramingTan(certain, framedRange), _fov, _frameFraction,
                     FovMinNow(), _fovMax, step, FovTau, FovSnapAfter);
@@ -2959,6 +2966,7 @@ namespace Kerbcast
                 _statusAt = now;
                 double elev = CommandCameraMath.ElevationDeg(fwd, localUp);
                 Debug.Log($"{at} event=status elev={elev:F2} fov={_fov:F4} craftRadius={KnownRadius:F1} "
+                    + $"uncertaintyM={_knownUncertainty:F1} framingUncertaintyM={_framingUncertainty:F1} "
                     + (_shape.Known ? $"shapeHalf={_shape.Half:F1} shapeCentreM={_shape.Centre.Magnitude:F1} viewOffsetM={_viewOffset.Magnitude:F1} " : "shape=none ")
                     + $"handoverM={_handover.Offset.Magnitude:F2} split={_plan.Split} occluded={Occluded} "
                     + (_hasFar ? $"far={(_plan.FarRender ? $"[{_plan.FarNear:F0},{_plan.FarFar:F0}]" : "skipped")} mid={(_plan.MidActive ? $"[{_plan.MidNear:F0},{_plan.MidFar:F0}]" : "off")} " : "")
