@@ -12,7 +12,7 @@
   -->
   <PropertyGroup>
     <KerbcastVersion>1.14.0</KerbcastVersion>
-    <KerbcastApiVersion>1.6.0</KerbcastApiVersion>
+    <KerbcastApiVersion>1.7.0</KerbcastApiVersion>
   </PropertyGroup>
 
   <PropertyGroup>

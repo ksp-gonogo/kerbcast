@@ -287,6 +287,8 @@ struct CommandTargetsStatus {
     aim_kind: Option<CommandAimKind>,
     #[serde(default)]
     subject_persistent_id: u32,
+    #[serde(default)]
+    chosen_persistent_id: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range_m: Option<f64>,
     #[serde(default)]
@@ -4273,6 +4275,7 @@ fn command_centre_from_manifest(m: &InfoManifest) -> Option<CommandCentreInfo> {
         altitude: m.station_altitude.unwrap_or_default(),
         aim_kind: None,
         subject_persistent_id: 0,
+        chosen_persistent_id: 0,
         range_m: None,
         tracking_level: 0,
         ut: None,
@@ -4294,6 +4297,7 @@ fn command_centre_with(
     if let Some(s) = status {
         out.aim_kind = s.aim_kind;
         out.subject_persistent_id = s.subject_persistent_id;
+        out.chosen_persistent_id = s.chosen_persistent_id;
         out.range_m = s.range_m;
         out.tracking_level = s.tracking_level;
         out.ut = s.ut;

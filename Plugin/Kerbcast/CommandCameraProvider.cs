@@ -356,7 +356,7 @@ namespace Kerbcast
                 _pendingOrbit = orbit;
                 PendingShownFov = double.NaN;
                 uint subject = aim?.SubjectPersistentId ?? 0;
-                if (_selection != null && subject != _selection.ChosenPersistentId) _selection.Choose(subject);
+                _selection?.AimAt(subject);
             }
 
             /* Under a world model, an aim set before the site was known was
@@ -442,7 +442,7 @@ namespace Kerbcast
                     _selection.Locked = _p._authority.Registered;
                     _known = new TruthFixSource(_selection, _track, () => !store.Governed);
                     uint subject = _pendingAim?.SubjectPersistentId ?? 0;
-                    if (subject != 0) _selection.Choose(subject);
+                    if (subject != 0) _selection.AimAt(subject);
                 }
                 if (IsNetwork && _network == null)
                 {

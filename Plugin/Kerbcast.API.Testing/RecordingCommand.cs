@@ -156,8 +156,8 @@ namespace Kerbcast.Api.Testing
          * <summary>
          * Adds or replaces a command feed by FlightId. Feeds reports each feed's Scope as Kerbcast does:
          * from the bindings of the last snapshot accepted in this lock tenure, null when its SiteKey is
-         * unbound, before any snapshot, and after the lock is released. FollowsActiveVessel is likewise
-         * Kerbcast's: true while the feed has no aim in Aims. The Scope and FollowsActiveVessel given here are ignored.
+         * unbound, before any snapshot, and after the lock is released. FollowsActiveVessel and
+         * ChosenPersistentId are likewise Kerbcast's, read from Aims. The values given here for all three are ignored.
          * </summary>
          */
         public void AddFeed(CommandFeed feed)
@@ -580,7 +580,8 @@ namespace Kerbcast.Api.Testing
             {
                 var c = Copy(f);
                 c.Scope = bound != null && c.SiteKey != null && bound.TryGetValue(c.SiteKey, out var scope) ? scope : null;
-                c.FollowsActiveVessel = !aims.ContainsKey(c.FlightId);
+                c.FollowsActiveVessel = !aims.TryGetValue(c.FlightId, out var aim);
+                c.ChosenPersistentId = aim?.SubjectPersistentId ?? 0;
                 return c;
             });
         }
@@ -770,6 +771,7 @@ namespace Kerbcast.Api.Testing
         {
             FlightId = f.FlightId, DisplayName = f.DisplayName, SiteKey = f.SiteKey, SiteKind = f.SiteKind,
             VantagePersistentId = f.VantagePersistentId, Scope = f.Scope, SubjectPersistentId = f.SubjectPersistentId,
+            ChosenPersistentId = f.ChosenPersistentId,
             Created = f.Created, Network = f.Network, Saved = f.Saved, FollowsActiveVessel = f.FollowsActiveVessel,
         };
 

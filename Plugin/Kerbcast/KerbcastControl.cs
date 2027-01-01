@@ -216,6 +216,7 @@ namespace Kerbcast
                         DisplayName = gr.StationDisplayName,
                         Aim = gr.Aim,
                         SubjectPersistentId = gr.SubjectPersistentId,
+                        ChosenPersistentId = gr.ChosenPersistentId,
                         RangeM = CommandCameraTargets.RangeTo(gr.Site, gr.SubjectPersistentId, ut),
                         TrackingLevel = level,
                         FramingFits = gr.FramingFits,

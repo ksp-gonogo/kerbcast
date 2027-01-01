@@ -39,8 +39,21 @@ namespace Kerbcast.Api
         /** <summary>The world-model scope the site is bound to, null when unbound.</summary> */
         public string Scope { get; set; }
 
-        /** <summary>The craft the feed is aimed at, zero for none.</summary> */
+        /**
+         * <summary>
+         * The craft the feed has a subject for, zero for none. It is also 0 while the site on air does not know the
+         * craft the aim names: <see cref="ChosenPersistentId"/> names that one.
+         * </summary>
+         */
         public uint SubjectPersistentId { get; set; }
+
+        /**
+         * <summary>
+         * The craft the feed's current aim names, whether or not any site knows it, following docking as the aim does.
+         * Zero with no aim or an aim that names no craft. Added in API 1.7, with <see cref="ApiFeature.ChosenCraft"/>.
+         * </summary>
+         */
+        public uint ChosenPersistentId { get; set; }
 
         /** <summary>Whether a client or a mod created the feed, rather than settings.</summary> */
         public bool Created { get; set; }

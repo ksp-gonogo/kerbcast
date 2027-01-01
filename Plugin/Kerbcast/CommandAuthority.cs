@@ -180,8 +180,10 @@ namespace Kerbcast
         public string DisplayName;
         /* The aim SetCommandAim last applied; null for the default. */
         public CommandAim Aim;
-        /* Vessel.persistentId of the feed's subject; 0 for none. */
+        /* Vessel.persistentId of the feed's subject; 0 for none, or while the site does not know the craft. */
         public uint SubjectPersistentId;
+        /* The craft the aim names, known to the site or not; 0 with no aim or an aim that names none. */
+        public uint ChosenPersistentId;
         /* Station to that craft in metres; NaN when either cannot be placed. */
         public double RangeM;
         /* The Tracking Station's level, 1-based (stock 1 to 3); the highest

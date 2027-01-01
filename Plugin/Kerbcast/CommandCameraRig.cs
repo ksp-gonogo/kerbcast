@@ -164,6 +164,8 @@ namespace Kerbcast
         public double RangeM { get; private set; }
         public double ElevationDeg { get; private set; }
         public uint SubjectPersistentId => _known.SubjectPersistentId;
+        /* The craft the aim names, whether or not the fix source knows it. */
+        public uint ChosenPersistentId => _selection.NamedPersistentId;
         public string SubjectName => _known.SubjectName;
         /* Nothing between the target and the Sun but empty space. */
         public bool Sunlit { get; private set; }
@@ -357,7 +359,7 @@ namespace Kerbcast
             _aim = aim;
             _aimOrbit = orbit;
             uint subject = aim?.SubjectPersistentId ?? 0;
-            if (subject != _selection.ChosenPersistentId) _selection.Choose(subject);
+            _selection.AimAt(subject);
             Debug.Log($"{Tag} cam={_flightId} aim {(aim == null ? "default (the default craft)" : aim.ToString())}");
         }
 

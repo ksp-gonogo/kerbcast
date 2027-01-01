@@ -101,5 +101,24 @@ unwired.Choose(1);
 unwired.Merged(1, 2);
 Check(unwired.ChosenPersistentId == 2, "a selection with no source or log still tracks the request");
 
+var aimed = SubjectSelection.ActiveVessel();
+Check(aimed.NamedPersistentId == 0, "no aim names no craft");
+aimed.AimAt(11);
+Check(aimed.NamedPersistentId == 11 && aimed.ChosenPersistentId == 11, "an aim's craft is named and chosen at once, before anything resolves it");
+aimed.DropChoice();
+Check(aimed.NamedPersistentId == 11 && aimed.ChosenPersistentId == 0, "a choice truth drops is still what the aim names");
+aimed.AimAt(0);
+Check(aimed.NamedPersistentId == 0, "clearing an aim after a dropped choice names no craft");
+aimed.AimAt(11);
+aimed.Merged(11, 12);
+Check(aimed.NamedPersistentId == 12, "the named craft follows a merge");
+aimed.Merged(12, 12);
+aimed.Merged(99, 100);
+Check(aimed.NamedPersistentId == 12, "another craft's merge leaves the named one");
+aimed.AimAt(11);
+Check(aimed.NamedPersistentId == 11 && aimed.ChosenPersistentId == 11, "aiming at the old id again names it");
+aimed.Refresh();
+Check(aimed.NamedPersistentId == 11, "a lock change keeps the named craft");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

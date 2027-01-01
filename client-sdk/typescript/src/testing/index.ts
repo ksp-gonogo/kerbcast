@@ -77,11 +77,20 @@ export interface MockCameraInit {
 function aimFields(
   aim: CommandAim | null,
   defaultSubject: number,
-): { aimKind?: CommandAimKind; subjectPersistentId: number } {
-  if (!aim) return { aimKind: undefined, subjectPersistentId: defaultSubject };
+): {
+  aimKind?: CommandAimKind;
+  subjectPersistentId: number;
+  chosenPersistentId: number;
+} {
+  if (!aim)
+    return { aimKind: undefined, subjectPersistentId: defaultSubject, chosenPersistentId: 0 };
   const subject =
     aim.kind === CommandAimKind.Vessel ? aim.persistentId : aim.subjectPersistentId;
-  return { aimKind: aim.kind, subjectPersistentId: subject || defaultSubject };
+  return {
+    aimKind: aim.kind,
+    subjectPersistentId: subject || defaultSubject,
+    chosenPersistentId: subject || 0,
+  };
 }
 
 function buildCamera(init: MockCameraInit): CameraState {

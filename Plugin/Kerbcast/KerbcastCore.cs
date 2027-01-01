@@ -1816,6 +1816,7 @@ namespace Kerbcast
             sb.Append($"        \"vantagePersistentId\": {gr.Site.VantagePersistentId},\n");
             if (gr.Aim != null) sb.Append($"        \"aimKind\": \"{AimKindTag(gr.Aim.Kind)}\",\n");
             sb.Append($"        \"subjectPersistentId\": {pid},\n");
+            sb.Append($"        \"chosenPersistentId\": {gr.ChosenPersistentId},\n");
             sb.Append($"        \"rangeM\": {Range(range)},\n");
             sb.Append($"        \"trackingLevel\": {CommandCameraTargets.TrackingLevel()},\n");
             if (gr.Network != null) AppendNetwork(sb, gr);

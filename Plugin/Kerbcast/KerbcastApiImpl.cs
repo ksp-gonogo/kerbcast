@@ -511,6 +511,7 @@ namespace Kerbcast
                     VantagePersistentId = site.VantagePersistentId,
                     Scope = sites.ScopeFor(site.NodeName),
                     SubjectPersistentId = gr.SubjectPersistentId,
+                    ChosenPersistentId = gr.ChosenPersistentId,
                     Created = core.CommandProvider?.IsCreated(c.FlightId) ?? false,
                     Network = gr.Network != null,
                     Saved = core.IsSavedNetwork(c.FlightId),

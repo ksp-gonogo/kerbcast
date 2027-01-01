@@ -191,6 +191,10 @@ pub struct CommandCentreInfo {
     /// brackets and reads out; 0 for none. A `vessel` aim's craft, an `orbit`
     /// or `positionAt` aim's subject, otherwise the default craft.
     pub subject_persistent_id: u32,
+    /// The craft the aim names, whether or not the site knows it; 0 with no
+    /// aim or an aim that names none. Absent from older plugins and sidecars.
+    #[serde(default)]
+    pub chosen_persistent_id: u32,
     /// Station to the subject in metres, to 3 significant figures. `None`
     /// without a position for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -35,7 +35,7 @@ var guidB = Guid.NewGuid();
 
 // Entry point with nothing installed.
 Check(KerbcastApi.Instance == null, "Instance is null without Kerbcast");
-Check(KerbcastApi.ApiMinor == 6, "ApiMinor is 6 for API 1.6");
+Check(KerbcastApi.ApiMinor == 7, "ApiMinor is 7 for API 1.7");
 Check(KerbcastApi.Supports(ApiFeature.CameraControl) && KerbcastApi.Supports(ApiFeature.CraftIdentity)
     && KerbcastApi.Supports(ApiFeature.Throttle) && KerbcastApi.Supports(ApiFeature.CommandFeeds)
     && KerbcastApi.Supports(ApiFeature.LightSpeed) && KerbcastApi.Supports(ApiFeature.CommandLock)
@@ -47,6 +47,7 @@ Check(KerbcastApi.Supports(ApiFeature.GroundStations) && (int)ApiFeature.GroundS
 Check(KerbcastApi.Supports(ApiFeature.LineOfSight) && (int)ApiFeature.LineOfSight == 11, "shipped: line of sight, from API 1.5");
 Check(KerbcastApi.Supports(ApiFeature.ShownTime) && (int)ApiFeature.ShownTime == 13, "shipped: shown time, from API 1.6");
 Check(KerbcastApi.Supports(ApiFeature.CrewStill) && (int)ApiFeature.CrewStill == 14, "shipped: crew stills, from API 1.6");
+Check(KerbcastApi.Supports(ApiFeature.ChosenCraft) && (int)ApiFeature.ChosenCraft == 15, "shipped: the craft an aim names, from API 1.7");
 Check(KerbcastApi.Supports(ApiFeature.VantageResolution) && (int)ApiFeature.VantageResolution == 12, "shipped: vantage resolution, from API 1.5");
 Check(!KerbcastApi.Supports((ApiFeature)999), "an unknown feature is unsupported");
 {
@@ -275,7 +276,7 @@ using (var kc = RecordingKerbcast.Install())
             "the holder creates one");
         var feed = cmd.Feeds().FirstOrDefault(f => f.FlightId == net);
         Check(feed != null && feed.Network && feed.Created && feed.SiteKey == "KSC", "Feeds lists it as a network camera at its first vantage");
-        Check(feed.FollowsActiveVessel, "a network made with no aim follows the active vessel");
+        Check(feed.FollowsActiveVessel && feed.ChosenPersistentId == 0, "a network made with no aim follows the active vessel and names no craft");
         var status = cmd.NetworkStatus(net);
         Check(status.Count == 2 && status[0].Active && !status[1].Active && status[1].Fallback && status[1].Label == "North dish",
             "NetworkStatus lists every vantage in order");
@@ -333,6 +334,9 @@ using (var kc = RecordingKerbcast.Install())
             "NetworkStatus names each vantage's kind and craft, so a host can bind every site");
         Check(cmd.CreateNetworkCamera(new[] { NetworkVantage.Station("KSC") }, null, Aim.Vessel(55), null, "modA", out uint watching) == NetworkResult.Ok
             && !cmd.Feeds().First(f => f.FlightId == watching).FollowsActiveVessel, "a network made to watch a chosen craft does not");
+    Check(cmd.Feeds().First(f => f.FlightId == watching) is { ChosenPersistentId: 55, SubjectPersistentId: 0 }, "and names that craft though no site knows it");
+    Check(cmd.SetAim(watching, Aim.Direction(0, 10), "modA") == AimResult.Ok && cmd.Feeds().First(f => f.FlightId == watching).ChosenPersistentId == 0,
+        "an aim that names no craft names none");
         cmd.DestroyNetworkCamera(watching, "modA");
         cmd.DestroyNetworkCamera(mixed, "modA");
         Check(cmd.CreateNetworkCamera(new[] { NetworkVantage.Surface(2, 1.5, 2.25) }, null, null, null, "modA", out uint mun) == NetworkResult.Ok

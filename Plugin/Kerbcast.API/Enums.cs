@@ -51,6 +51,8 @@ namespace Kerbcast.Api
          * </summary>
          */
         CrewStill = 14,
+        /** <summary><see cref="CommandFeed.ChosenPersistentId"/>. Added in API 1.7.</summary> */
+        ChosenCraft = 15,
     }
 
     public enum CameraKind

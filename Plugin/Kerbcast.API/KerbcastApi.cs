@@ -70,6 +70,7 @@ namespace Kerbcast.Api
                 case ApiFeature.VantageResolution:
                 case ApiFeature.ShownTime:
                 case ApiFeature.CrewStill:
+                case ApiFeature.ChosenCraft:
                     return true;
                 default:
                     return false;

@@ -23,6 +23,8 @@ namespace Kerbcast
         public string WantedName { get; }
         /* The craft last chosen by Choose (or followed through a merge); 0 for the default. */
         public uint ChosenPersistentId { get; private set; }
+        /* The craft the last aim named, followed through a merge and kept when truth drops the choice; 0 for none. */
+        public uint NamedPersistentId { get; private set; }
         /* The craft the fix source last resolved the request to; 0 before any. */
         public uint ResolvedPersistentId { get; set; }
         /* Counts changes of request, so a reader can tell a new request from an old one. */
@@ -57,13 +59,22 @@ namespace Kerbcast
             Changed?.Invoke();
         }
 
+        /* An aim's craft, 0 when it names none: remembered, and chosen if it differs from the choice. */
+        public void AimAt(uint persistentId)
+        {
+            NamedPersistentId = persistentId;
+            if (persistentId != ChosenPersistentId) Choose(persistentId);
+        }
+
         /* Docking or a claw grab merges one craft into another, and only the
            survivor keeps its persistentId. A watched craft that is absorbed is
            followed into the craft it joined instead of being dropped. KSP
            announces each merge twice; the second is a no-op. */
         public void Merged(uint oldPid, uint newPid)
         {
-            if (FollowActive || oldPid == newPid) return;
+            if (oldPid == newPid) return;
+            if (oldPid != 0 && NamedPersistentId == oldPid) NamedPersistentId = newPid;
+            if (FollowActive) return;
             if (ChosenPersistentId != oldPid && ResolvedPersistentId != oldPid) return;
             _log?.Invoke($"{Tag} target merged: persistentId={oldPid} -> {newPid}");
             ChosenPersistentId = newPid;

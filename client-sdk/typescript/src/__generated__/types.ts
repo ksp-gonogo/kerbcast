@@ -399,6 +399,11 @@ export interface CommandCentreInfo {
 	 */
 	subjectPersistentId: number;
 	/**
+	 * The craft the aim names, whether or not the site knows it; 0 with no
+	 * aim or an aim that names none. Absent from older plugins and sidecars.
+	 */
+	chosenPersistentId?: number;
+	/**
 	 * Station to the subject in metres, to 3 significant figures. `None`
 	 * without a position for it.
 	 */
