@@ -155,6 +155,9 @@ namespace Kerbcast
             return true;
         }
 
+        /* A network camera's new name, built or not; a built one also takes it on its rig (CommandCameraRig.Rename). */
+        public void RenameNetwork(uint flightId, string name) => _feeds.FirstOrDefault(f => f.IsNetwork && f.FlightId == flightId)?.Rename(name);
+
         public bool IsNetwork(uint flightId) => _feeds.Any(f => f.IsNetwork && f.FlightId == flightId);
 
         /* Every site key a network camera's vantages have or will have, null when `flightId` is no network camera. */
@@ -283,7 +286,7 @@ namespace Kerbcast
         {
             private readonly CommandCameraProvider _p;
             public readonly CommandVantage Vantage;
-            public readonly string Name;
+            public string Name { get; private set; }
             public readonly string Token;
             public bool Created => Vantage != null || IsNetwork;
 
@@ -387,6 +390,12 @@ namespace Kerbcast
                 Tuning = tuning;
                 _networkSpecs = specs;
                 _network?.SetVantages(specs, tuning);
+            }
+
+            public void Rename(string name)
+            {
+                Name = name;
+                _network?.Rename(name);
             }
 
             /* The feed is gone; a network not handed to a rig lets go of its game events here. */

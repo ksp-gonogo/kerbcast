@@ -613,7 +613,7 @@ namespace Kerbcast
             return KerbcastCore.Instance?.CommandProvider?.PendingLiveAim(flightId);
         }
 
-        /* A saved network's new list and options on its running camera, and its watch when that changed. False when it is not running here. */
+        /* A saved network's new name, list and options on its running camera, and its watch when that changed. False when it is not running here. */
         internal static bool UpdateSavedNetwork(SavedNetwork n, bool watchChanged)
         {
             var core = KerbcastCore.Instance;
@@ -627,6 +627,8 @@ namespace Kerbcast
                 Debug.LogWarning($"[Kerbcast][CMDCAM] saved network '{n.Name}' cam={n.FlightId}: {error}");
                 return false;
             }
+            provider.RenameNetwork(n.FlightId, n.Name);
+            if (Find(n.FlightId)?.Rig is CommandCameraRig gr) gr.Rename(n.Name);
             if (watchChanged) ApplySavedWatch(n);
             return true;
         }

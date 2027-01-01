@@ -840,8 +840,8 @@ pub struct CameraState {
     pub part_flight_id: Option<u32>,
     pub part_name: String,
     pub part_title: String,
-    pub camera_name: String,
-    pub vessel_name: String,
+    /* (camera_name, vessel_name), locked because a camera network rename changes both on the live camera. */
+    names: std::sync::Mutex<(String, String)>,
     pub supports_zoom: bool,
     pub fov_default: f32,
     pub fov_min: f32,
@@ -1260,6 +1260,33 @@ impl CameraState {
             TrackMode::Target => 2,
         };
         self.track_mode_bits.store(bits, Ordering::Release);
+    }
+
+    pub fn camera_name(&self) -> String {
+        self.names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .clone()
+    }
+
+    pub fn vessel_name(&self) -> String {
+        self.names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone()
+    }
+
+    /// True when either name changed.
+    fn set_names(&self, camera: String, vessel: String) -> bool {
+        let next = (camera, vessel);
+        let mut cur = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == next {
+            return false;
+        }
+        *cur = next;
+        true
     }
 
     /// Overwrite the crew location on the live camera. Called by `rescan`
@@ -2367,9 +2394,9 @@ impl CameraRegistry {
         // the tombstone. Re-reading info.json for every known camera at ~1Hz
         // is cheap (6 files, ~200 bytes each).
         let mut newly_destroyed: Vec<u32> = Vec::new();
-        // Kerbal cameras whose crew_location flipped this pass — marked dirty
+        // Cameras whose crew_location or names changed this pass, marked dirty
         // after the loop so subscribers get a fresh camera-state-changed.
-        let mut crew_relabeled: Vec<u32> = Vec::new();
+        let mut relabeled: Vec<u32> = Vec::new();
         for (id, cam) in cameras.iter() {
             if cam.destroyed.load(Ordering::Acquire) {
                 // Already flagged — check if broadcast is still pending.
@@ -2402,6 +2429,14 @@ impl CameraRegistry {
             // a mid-write (the plugin's write is not guaranteed atomic). Keep the
             // last good value in that case — never clobber to null — so the
             // operator's label can't flicker blank and back.
+            /* A camera network rename rewrites a command camera's names; an empty one is a read caught mid-write. */
+            if cam.kind == CameraKind::Command
+                && !manifest.camera_name.is_empty()
+                && cam.set_names(manifest.camera_name, manifest.vessel_name)
+            {
+                info!(flight_id = id, camera = %cam.camera_name(), "camera renamed");
+                relabeled.push(*id);
+            }
             if cam.kind == CameraKind::Kerbal {
                 if let Some(next) = crew_location_from_manifest(manifest.crew_location.as_deref()) {
                     if cam.set_crew_location(Some(next)) {
@@ -2410,15 +2445,15 @@ impl CameraRegistry {
                             crew_location = ?next,
                             "kerbal crew_location changed — relabeling subscribers",
                         );
-                        crew_relabeled.push(*id);
+                        relabeled.push(*id);
                     }
                 }
             }
         }
-        // Mark relabeled kerbal cameras dirty (independent lock from the
+        // Mark relabeled cameras dirty (independent lock from the
         // cameras guard held here) so the consume loop pushes a fresh
         // camera-state-changed and browser tiles update seat<->EVA live.
-        for id in &crew_relabeled {
+        for id in &relabeled {
             self.mark_camera_dirty(*id).await;
         }
 
@@ -2522,8 +2557,10 @@ impl CameraRegistry {
                             part_flight_id: manifest.part_flight_id,
                             part_name: manifest.part_name,
                             part_title: manifest.part_title,
-                            camera_name: manifest.camera_name,
-                            vessel_name: manifest.vessel_name,
+                            names: std::sync::Mutex::new((
+                                manifest.camera_name,
+                                manifest.vessel_name,
+                            )),
                             supports_zoom: manifest.supports_zoom,
                             fov_default: manifest.fov,
                             fov_min: manifest.fov_min,
@@ -2698,8 +2735,8 @@ impl CameraRegistry {
                 part_destroyed,
                 part_name: s.part_name.clone(),
                 part_title: s.part_title.clone(),
-                camera_name: s.camera_name.clone(),
-                vessel_name: s.vessel_name.clone(),
+                camera_name: s.camera_name(),
+                vessel_name: s.vessel_name(),
                 supports_zoom: s.supports_zoom,
                 fov: effective_fov(live_fovs.get(&s.flight_id).copied(), s.fov_default),
                 fov_min,
@@ -2932,8 +2969,8 @@ impl CameraRegistry {
                 part_destroyed: cam_status.part_destroyed,
                 part_name: cam.part_name.clone(),
                 part_title: cam.part_title.clone(),
-                camera_name: cam.camera_name.clone(),
-                vessel_name: cam.vessel_name.clone(),
+                camera_name: cam.camera_name(),
+                vessel_name: cam.vessel_name(),
                 layers: cam_status.layers.clone(),
                 operator_layers: cam_status.operator_layers.clone(),
                 render_width: cam_status.render_width,
@@ -3404,7 +3441,7 @@ impl CameraRegistry {
                         .count();
                     warn!(
                         flight_id = cam.flight_id,
-                        camera = %cam.camera_name,
+                        camera = %cam.camera_name(),
                         viewers,
                         subscribed,
                         target_fps,
@@ -3980,8 +4017,8 @@ impl CameraRegistry {
             part_destroyed: None,
             part_name: cam.part_name.clone(),
             part_title: cam.part_title.clone(),
-            camera_name: cam.camera_name.clone(),
-            vessel_name: cam.vessel_name.clone(),
+            camera_name: cam.camera_name(),
+            vessel_name: cam.vessel_name(),
             layers: Vec::new(),
             operator_layers: Vec::new(),
             render_width: 0,
@@ -4105,8 +4142,8 @@ impl CameraRegistry {
             part_destroyed: per.as_ref().and_then(|p| p.part_destroyed),
             part_name: cam.part_name.clone(),
             part_title: cam.part_title.clone(),
-            camera_name: cam.camera_name.clone(),
-            vessel_name: cam.vessel_name.clone(),
+            camera_name: cam.camera_name(),
+            vessel_name: cam.vessel_name(),
             layers,
             operator_layers,
             render_width,
@@ -6486,6 +6523,49 @@ mod tests {
         assert_eq!(info.crew_location, Some(CrewLocation::Eva));
         // ...and the camera is marked dirty so subscribers relabel live.
         assert!(registry.take_dirty_cameras().await.contains(&flight_id));
+    }
+
+    #[tokio::test]
+    async fn rescan_relabels_a_renamed_command_camera_on_the_same_attach() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shm = dir.path();
+        let flight_id: u32 = 0xFFFF_0000;
+        let cfg = MmapRingConfig {
+            slot_count: 4,
+            max_width: 64,
+            max_height: 64,
+        };
+        MmapFrameRing::create(&shm.join(format!("{flight_id}.ring")), cfg).expect("create ring");
+        let info_path = shm.join(format!("{flight_id}.info.json"));
+        let manifest = |name: &str| {
+            format!(
+                r#"{{"lifecycle":"active","kind":"command","flight_id":{flight_id},"camera_name":"{name}","vessel_name":"{name}"}}"#,
+            )
+        };
+        tokio::fs::write(&info_path, manifest("Polar net"))
+            .await
+            .unwrap();
+
+        let registry = CameraRegistry::new(shm.to_path_buf());
+        registry.rescan().await;
+        let cam = registry.get(flight_id).await.expect("camera attached");
+        let _ = registry.take_dirty_cameras().await;
+
+        tokio::fs::write(&info_path, manifest("Renamed"))
+            .await
+            .unwrap();
+        let outcome = registry.rescan().await;
+
+        assert!(outcome.attached.is_empty() && outcome.removed.is_empty());
+        assert_eq!(cam.camera_name(), "Renamed");
+        assert_eq!(cam.vessel_name(), "Renamed");
+        assert!(registry.take_dirty_cameras().await.contains(&flight_id));
+
+        /* A read caught mid-write parses as empty and changes nothing. */
+        tokio::fs::write(&info_path, "{").await.unwrap();
+        registry.rescan().await;
+        assert_eq!(cam.camera_name(), "Renamed");
+        assert!(registry.take_dirty_cameras().await.is_empty());
     }
 
     /// A partial/failed manifest read (no `crew_location` parsed) must NOT

@@ -747,7 +747,7 @@ fn drop_encoder_session(
 fn warn_escalated(cam: &Arc<CameraState>, backend_name: &str, what_happened: &str) {
     warn!(
         flight_id = cam.flight_id,
-        camera = %cam.camera_name,
+        camera = %cam.camera_name(),
         part = %cam.part_title,
         backend = backend_name,
         "{what_happened}; this camera now encodes in software until the sidecar restarts. \
@@ -1339,7 +1339,7 @@ async fn encode_for_tier(
                 drop_encoder_session(tier, &mut encoder_guard);
                 warn!(
                     flight_id = cam.flight_id,
-                    camera = %cam.camera_name,
+                    camera = %cam.camera_name(),
                     backend = backend_name,
                     frames = SILENT_SESSION_FRAME_LIMIT,
                     "hardware encode session accepted frames but never produced output; dropping it"

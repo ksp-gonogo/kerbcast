@@ -11,8 +11,8 @@ namespace Kerbcast
     {
         private readonly GameObject _anchor;
         private readonly float _defaultFov;
-        private readonly string _name;
-        private readonly string _group;
+        private string _name;
+        private string _group;
 
         /* Set again only by a camera network's cut; everything that reads the site reads it fresh. */
         public CommandCameraSite Site { get; set; }
@@ -35,6 +35,9 @@ namespace Kerbcast
             StartFov = startFov;
             _anchor = new GameObject($"Kerbcast_{flightId}_CommandAnchor");
         }
+
+        /* A camera network's rename: its name is both the feed's and the group's. */
+        public void Rename(string name) => _name = _group = name;
 
         public Transform PartTransform => _anchor != null ? _anchor.transform : null;
         public Transform FindModelTransform(string name) => null;

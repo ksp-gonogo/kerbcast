@@ -270,7 +270,12 @@ finally { Directory.Delete(signalDir, true); }
     Check(!stale.Ok && stale.Code == "stale", "an edit of an old revision is refused as stale");
     var edit = set.Save(One(Save(id: "n1", rev: 1, name: "Renamed", watch: "{\"kind\":\"vessel\",\"persistentId\":9}")), newId, out before, out saved);
     Check(edit.Ok && saved.Revision == 2 && saved.Slot == 0 && saved.WatchPersistentId == 9, "an edit keeps the slot and bumps the revision");
-    Check(before.Name == "Polar net" && SavedNetwork.NeedsRebuild(before, saved), "a rename rebuilds the camera");
+    var renamed = SavedNetwork.PlanEdit(before, saved, running: true, lockHeld: false);
+    Check(before.Name == "Polar net" && saved.Name == "Renamed" && !renamed.Rebuild && renamed.ApplyWatch,
+        "a rename keeps the running camera, and a watch changed with it is applied");
+    Check(!SavedNetwork.PlanEdit(before, saved, running: true, lockHeld: true).Rebuild, "nor under a held lock");
+    var notRunning = SavedNetwork.PlanEdit(before, saved, running: false, lockHeld: true);
+    Check(notRunning.Rebuild && !notRunning.ApplyWatch && notRunning.CarryLiveAim, "a camera that is not running is still rebuilt");
     Check(!set.Save(One(Save(id: "n9")), newId, out _, out _).Ok, "an unknown id is refused");
     Check(set.Save(One(Save(id: "n9")), newId, out _, out _).Code == "notFound", "as notFound");
 
@@ -457,9 +462,9 @@ finally { Directory.Delete(signalDir, true); }
     var heldPlan = SavedNetwork.PlanEdit(planA, planWatch, running: true, lockHeld: true);
     Check(!heldPlan.Rebuild && !heldPlan.ApplyWatch, "under a held lock a changed watch is stored, not aimed at");
     var heldRename = SavedNetwork.PlanEdit(planA, planName, running: true, lockHeld: true);
-    Check(heldRename.Rebuild && heldRename.CarryLiveAim && !heldRename.ApplyWatch, "a rename under a held lock rebuilds and keeps the holder's aim");
+    Check(!heldRename.Rebuild && !heldRename.ApplyWatch, "a rename under a held lock keeps the camera and the holder's aim");
     var freeRename = SavedNetwork.PlanEdit(planA, planName, running: true, lockHeld: false);
-    Check(freeRename.Rebuild && !freeRename.CarryLiveAim, "a rename without a lock starts on the saved watch");
+    Check(!freeRename.Rebuild && !freeRename.ApplyWatch, "a rename without a lock keeps the camera and its aim");
     Check(SavedNetwork.PlanEdit(planA, planA, running: false, lockHeld: false).Rebuild, "a camera not running is started");
 
     /* Docking retires a craft's id: saved vantages and the watch follow into the survivor. */

@@ -112,17 +112,20 @@ namespace Kerbcast
         private int _fallback = -1;
         private bool _subscribed;
 
-        public string Name { get; }
+        public string Name { get; private set; }
         public bool NoView => _switch.NoView;
         public int Count => _entries.Count;
 
         public CommandCameraNetwork(NetworkWiring wiring, string name, IList<NetworkVantageSpec> vantages, NetworkTuning tuning)
         {
             _w = wiring;
-            Name = string.IsNullOrEmpty(name) || name.Trim().Length == 0 ? NetworkMath.DefaultName : name.Trim();
+            Rename(name);
             _tuning = tuning;
             SetVantages(vantages, tuning);
         }
+
+        public void Rename(string name) =>
+            Name = string.IsNullOrEmpty(name) || name.Trim().Length == 0 ? NetworkMath.DefaultName : name.Trim();
 
         /* A rig takes the network, standing at the first resolved vantage: the next pass picks afresh, as for a new camera. */
         public void Attach()

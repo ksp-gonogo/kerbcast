@@ -299,8 +299,8 @@ namespace Kerbcast
         // time Dispose is called from a part-destruction handler).
         private readonly string _cachedPartName;
         private readonly string _cachedPartTitle;
-        private readonly string _cachedCameraName;
-        private readonly string _cachedVesselName;
+        private string _cachedCameraName;
+        private string _cachedVesselName;
 
         private Camera _nearCam;
         private Camera _scaledCam;
@@ -1461,6 +1461,14 @@ namespace Kerbcast
         /// <summary>Operator/part-facing camera name (falls back to the part
         /// title). Snapshot from construction so it is safe after teardown.</summary>
         public string CameraName => _cachedCameraName;
+        /* New names for the same feed: the ring and the picture carry on, and the sidecar reads the rewritten manifest. */
+        internal void Rename(string cameraName, string vesselName)
+        {
+            _cachedCameraName = cameraName;
+            _cachedVesselName = vesselName;
+            WriteInfoManifest();
+        }
+
         /// <summary>Part config name (e.g. "DC.TurretCam").</summary>
         public string PartName => _cachedPartName;
         /// <summary>Human-readable part title.</summary>
@@ -1954,11 +1962,11 @@ namespace Kerbcast
         // (The control file's hand-rolled JSON parsers were removed when the
         // control channel moved to the binary ControlBlock — see ControlBlock.cs.)
 
-        // Static-per-life-of-camera metadata the sidecar serves via
+        // Metadata the sidecar serves via
         // GET /cameras. The plugin owns this file; the sidecar reads it
-        // when it discovers the matching ring. Vessel name is technically
-        // mutable (rename in flight), but for the v0.3 milestone the
-        // capture-time snapshot is sufficient — vessel renames are rare.
+        // when it discovers the matching ring; of the names, it re-reads only
+        // a command camera's (a camera network rename). A vessel renamed in
+        // flight keeps the capture-time snapshot.
         //
         // Identity fields are read from the cached snapshot (populated in
         // the constructor) rather than from Hullcam.part directly so the

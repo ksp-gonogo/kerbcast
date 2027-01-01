@@ -1747,6 +1747,14 @@ namespace Kerbcast
             network.Step(this, true);
         }
 
+        /* A camera network's new name, for the mount and for what clients are told of the camera. */
+        internal void Rename(string name)
+        {
+            if (name == _mount.CameraName) return;
+            _mount.Rename(name);
+            _cam.Rename(_mount.CameraName, _mount.VesselDisplayName);
+        }
+
         /*
          * Moves the lens to another site in one step, for a camera network's
          * cut. The site's own skyline, forecast, zoom limit and lens come with

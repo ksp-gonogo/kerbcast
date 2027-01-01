@@ -186,7 +186,7 @@ namespace Kerbcast
             return outcome;
         }
 
-        /* A saved network's camera after a save: started, changed in place, or rebuilt under the same flightId when its name changed. */
+        /* A saved network's camera after a save: started, changed in place, or rebuilt under the same flightId when it was not running. */
         private bool Run(KerbcastCore core, SavedNetwork before, SavedNetwork saved, LiveAim live)
         {
             if (before == null) return Start(saved);

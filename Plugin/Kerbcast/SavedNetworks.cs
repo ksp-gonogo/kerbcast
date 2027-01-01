@@ -49,9 +49,6 @@ namespace Kerbcast
             }
         }
 
-        /* The camera must be rebuilt for this change: its name is in the manifest. */
-        public static bool NeedsRebuild(SavedNetwork before, SavedNetwork after) => before.Name != after.Name;
-
         /*
          * What a saved watch does as its camera starts. A scene's camera list
          * is built before KSP has put the save's craft in place (a quickload's
@@ -65,14 +62,14 @@ namespace Kerbcast
             : SavedWatchStart.Wait;
 
         /*
-         * How an edit reaches the running camera. A browser may edit under a
-         * held command lock, but the live aim stays the holder's: the edit is
-         * stored, its watch is not applied, and a rebuild keeps what the
-         * holder set.
+         * How an edit reaches the camera. A running one takes every edit, a
+         * rename included, in place. A browser may edit under a held command
+         * lock, but the live aim stays the holder's: the edit is stored, its
+         * watch is not applied, and a rebuild keeps what the holder set.
          */
         public static SavedNetworkEditPlan PlanEdit(SavedNetwork before, SavedNetwork after, bool running, bool lockHeld)
         {
-            bool rebuild = NeedsRebuild(before, after) || !running;
+            bool rebuild = !running;
             return new SavedNetworkEditPlan
             {
                 Rebuild = rebuild,
