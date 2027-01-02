@@ -1661,8 +1661,8 @@ namespace Kerbcast
         /// levels are gentler on perception. Resolution reduction wins over
         /// layer dropping because it preserves scene completeness: a blurrier
         /// full image is more useful than a sharp scene with a missing layer.
-        /// All layers are kept until the emergency level; only resolution drops
-        /// before then. Galaxy in particular is cheap (one skybox cube, no PQS
+        /// All layers are kept until the emergency level, which drops the nearby
+        /// terrain; only resolution drops before then. Galaxy is cheap (one skybox cube, no PQS
         /// or atmosphere) and is the operator's star-field / orientation
         /// reference, so shedding it early (as an earlier table did at level 3)
         /// blacked out the background under load for almost no headroom.
@@ -1674,11 +1674,8 @@ namespace Kerbcast
             (0.50f, CameraLayers.None),                                 // 2: half res
             (0.35f, CameraLayers.None),                                 // 3: deeper res drop, keep all layers
             (0.25f, CameraLayers.None),                                 // 4: quarter res, keep all layers
-            /* Emergency last resort only: dropping Far reintroduces the black
-               band between the scaled and near handoff, and dropping Galaxy
-               blacks out the star-field. Tier placement provisional pending the
-               Deck perf baseline (section 8.0). */
-            (0.25f, CameraLayers.Galaxy | CameraLayers.Scaled | CameraLayers.Far),  // 5: emergency (last resort; reintroduces far black band)
+            /* Last resort. The sky and the planet stay: without them a picture is the craft on black. */
+            (0.25f, CameraLayers.Far),                                  // 5: emergency
         };
 
         public static int MaxShedLevel => ShedTable.Length - 1;
