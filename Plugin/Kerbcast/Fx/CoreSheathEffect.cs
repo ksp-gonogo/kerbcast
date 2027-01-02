@@ -139,7 +139,7 @@ namespace Kerbcast
             // it into the cold cap so the cold-multiplier collapses to zero
             // at low density — high mach in thin air shows pure plasma.
             float coldDensityFade = state.Vessel != null
-                ? Mathf.SmoothStep(_coldAtmFadeEnd, _coldAtmFadeStart, (float)state.Vessel.atmDensity)
+                ? Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(_coldAtmFadeEnd, _coldAtmFadeStart, (float)state.Vessel.atmDensity))
                 : 1f;
 
             // Cold wind streaks are capped at _coldIntensityCap × density fade;
