@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.0-rc.2 - 2027-01-02
+
+<!-- TODO: fill in. -->
+
+
 ## Unreleased
 
 ### Added
