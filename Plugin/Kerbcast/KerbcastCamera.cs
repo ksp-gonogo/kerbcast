@@ -2369,8 +2369,9 @@ namespace Kerbcast
             bool published = false;
             try
             {
-                /* What the target still holds may be the present, and no layer that would cover it all need be on. */
-                if (past) ClearCapture();
+                /* Only the galaxy layer clears the target. Without it, and for a recorded instant, the last frame
+                   would show through, and additive effects would pile up on it until the picture is white. */
+                if (past || _galaxyCam == null || (_layers & CameraLayers.Galaxy) == 0) ClearCapture();
 
                 // Manual render sequence: galaxy → scaled → far → near.
                 // Cameras are permanently disabled (enabled=false) so

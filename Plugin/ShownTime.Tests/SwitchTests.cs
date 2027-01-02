@@ -55,7 +55,7 @@ static partial class Program
         string dir = Path.Combine(Path.GetDirectoryName(here), "..", "Kerbcast");
         string camera = File.ReadAllText(Path.Combine(dir, "KerbcastCamera.cs")), capture = File.ReadAllText(Path.Combine(dir, "CaptureCore.cs"));
         string frame = Between(camera, "private bool RenderFrame(", "\n        }\n");
-        int clear = frame.IndexOf("if (past) ClearCapture();", StringComparison.Ordinal);
+        int clear = frame.IndexOf("if (past || _galaxyCam == null || (_layers & CameraLayers.Galaxy) == 0) ClearCapture();", StringComparison.Ordinal);
         Check(clear > 0 && clear < frame.IndexOf("CameraLayers.Galaxy", StringComparison.Ordinal), "past frame: the picture is wiped before the first layer, whichever layers are on");
         string drain = Between(capture, "internal void Drain()", "\n        }\n");
         int drop = drain.IndexOf("_inFlight.ShowsPresent(slot) && _presentRefused", StringComparison.Ordinal);
