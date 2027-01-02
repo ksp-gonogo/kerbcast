@@ -392,10 +392,18 @@ namespace Kerbcast
            next solve, with `orbit` built for an Orbit aim. The aim's subject,
            or the default craft without one, becomes the true craft drawn and
            bracketed wherever it really is. A camera showing an earlier
-           instant turns to it when its clock reaches now. */
-        public void SetAim(CommandAim aim, Orbit orbit)
+           instant turns to it when its clock reaches now. With `yields` an
+           aim ordered before stands instead, if there is one. */
+        public void SetAim(CommandAim aim, Orbit orbit, bool yields = false)
         {
-            _ordered = CommandOrders.Aims.Give(_flightId, new AimOrder(aim, orbit), CommandOrders.Now);
+            double now = CommandOrders.Now;
+            _resuming = yields && double.IsNaN(now);
+            _ordered = CommandOrders.Aims.Give(_flightId, new AimOrder(aim, orbit), now, yields);
+            if (yields && !double.IsNaN(now))
+            {
+                Resume();
+                return;
+            }
             uint subject = aim?.SubjectPersistentId ?? 0;
             if (double.IsNaN(ShownInstant(Planetarium.GetUniversalTime())))
             {
@@ -404,6 +412,26 @@ namespace Kerbcast
             }
             else _selection.Name(subject);
             Debug.Log($"{Tag} cam={_flightId} aim {(aim == null ? "default (the default craft)" : aim.ToString())}");
+        }
+
+        /* Told to go on with its last order, and which one that is waits for the game's clock to be read. */
+        private bool _resuming;
+
+        /* Goes on with the aim last ordered, the one given to yield to it where there was none. */
+        private void Resume()
+        {
+            _resuming = false;
+            if (!CommandOrders.Aims.TryAt(_flightId, double.PositiveInfinity, out var last, out double givenUt)) return;
+            _ordered = last;
+            uint subject = last.Aim?.SubjectPersistentId ?? 0;
+            if (_known.IdentityIsKsp) subject = CommandOrders.Merges.Follow(subject, givenUt);
+            if (double.IsNaN(ShownInstant(Planetarium.GetUniversalTime())))
+            {
+                Stand(last);
+                _selection.AimAt(subject);
+            }
+            else _selection.Name(subject);
+            Debug.Log($"{Tag} cam={_flightId} aim {(last.Aim == null ? "default (the default craft)" : last.Aim.ToString())}, as ordered at UT={F(givenUt)}");
         }
 
         private bool _galaxyLogged;
@@ -444,6 +472,7 @@ namespace Kerbcast
         /* Puts the aim that stood at `instant` in force, NaN for the one last set. The slew and the framing then move to it as to a live aim. */
         private void TakeOrder(double instant)
         {
+            if (_resuming && !double.IsNaN(CommandOrders.Now)) Resume();
             var order = _ordered;
             uint subject = _selection.NamedPersistentId;
             if (!double.IsNaN(instant) && CommandOrders.Aims.TryAt(_flightId, instant, out var then, out double givenUt))
@@ -580,7 +609,7 @@ namespace Kerbcast
         public CommandCameraRig(KerbcastCamera cam, CommandCameraMount mount, SubjectSelection selection, IFixSource known,
             DrawnSubject drawn,
             CommandAuthority authority, double frameFraction, Func<double> fovMin, double fovMax, bool targetMarker, bool targetModel,
-            bool utStripe, Func<OpticsLens> opticsLens = null)
+            bool utStripe, Func<OpticsLens> opticsLens = null, bool resumes = false)
         {
             _cam = cam;
             _slew = new AimSlew(_frames);
@@ -599,8 +628,10 @@ namespace Kerbcast
             _fovMax = fovMax;
             /* The field the camera was built at: its lens's widest, or the one a rebuild carried over. */
             _fov = cam.Fov;
-            /* A camera starts at its default, which ends an aim the last camera under its id was left with. */
-            _ordered = _standing = CommandOrders.Aims.Give(_flightId, new AimOrder(null, null), CommandOrders.Now);
+            /* A camera starts at its default, which ends an aim the last camera under its id was left with unless it resumes that. */
+            _resuming = resumes;
+            _ordered = CommandOrders.Aims.Give(_flightId, new AimOrder(null, null), CommandOrders.Now, resumes);
+            _standing = _ordered.Aim == null ? _ordered : new AimOrder(null, null);
             _occlusion = new CommandCameraOcclusion(TerrainSamples, _flightId);
             _forecast = new CommandCameraForecast(_occlusion);
 

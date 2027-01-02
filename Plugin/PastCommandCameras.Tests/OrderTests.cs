@@ -92,6 +92,32 @@ static partial class Program
         logs.Unsettle();
         logs.Settle(160);
         Check(At(logs, 1e9) == "B", "scene: an order no frame ever took is dropped with its scene");
+
+        var held = Orders();
+        held.Settle(0);
+        held.Give(7, "A", 100);
+        held.Give(7, "B", 200);
+        held.Unsettle();
+        held.Give(7, "watch", double.NaN, yields: true);
+        held.Settle(250);
+        Check(At(held, 1e9) == "B" && Count(held) == 2, "resume: after a scene change the last order stands, not the saved watch");
+        held.Unsettle();
+        held.Give(7, "default", double.NaN, yields: true);
+        held.Give(7, "watch", double.NaN, yields: true);
+        held.Settle(150);
+        Check(At(held, 1e9) == "A" && Count(held) == 1, "resume: after a quickload the order of that time stands");
+        Check(held.Give(7, "watch", 160, yields: true) == "A" && Count(held) == 1, "resume: so it does for a camera built once the clock is right");
+        held.Unsettle();
+        held.Give(7, "watch", double.NaN, yields: true);
+        held.Give(7, "C", double.NaN);
+        held.Settle(170);
+        Check(At(held, 170) == "C" && At(held, 169) == "A", "resume: an aim given meanwhile is an order like any other");
+        held.Unsettle();
+        held.Give(7, "watch", double.NaN, yields: true);
+        held.Settle(50);
+        Check(At(held, 50) == "watch" && Count(held) == 1, "resume: back before every order, the saved watch is taken");
+        Check(held.Give(8, "watch", 60, yields: true) == "watch" && At(held, 60, 8) == "watch", "resume: and by a camera never told anything");
+
         logs.Forget(7);
         Check(At(logs, 1e9) == null, "forget: a new camera under the id starts with none");
         logs.Give(7, "A", 170);

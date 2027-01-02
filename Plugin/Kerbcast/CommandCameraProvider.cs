@@ -118,10 +118,12 @@ namespace Kerbcast
          * (CameraId.NetworkWireId). 0 with `error` set when that id is in use
          * or the list is refused. A ruled network (`ruled`) may have no
          * vantage yet, and is built even when none resolves: it stands at the
-         * home station with its feed blank until a craft joins.
+         * home station with its feed blank until a craft joins. With
+         * `resumes` an aim ordered before under this id stands, and `aim` is
+         * taken only where there is none.
          */
         public uint CreateSavedNetwork(uint flightId, IList<NetworkVantageSpec> vantages, string name, NetworkTuning tuning, CommandAim aim,
-            IReadOnlyCollection<uint> taken, out string error, Orbit aimOrbit = null, double shownFov = double.NaN, bool ruled = false)
+            IReadOnlyCollection<uint> taken, out string error, Orbit aimOrbit = null, double shownFov = double.NaN, bool ruled = false, bool resumes = false)
         {
             error = NetworkInvalid(vantages, tuning, ruled);
             if (error == null && (taken.Contains(flightId) || _feeds.Any(f => f.FlightId == flightId))) error = $"cam={flightId} is already in use";
@@ -129,6 +131,7 @@ namespace Kerbcast
             var feed = new Feed(this, null, name, "", flightId, new List<NetworkVantageSpec>(vantages), tuning) { Ruled = ruled };
             if (aim != null) feed.SetAim(aim, aimOrbit);
             feed.PendingShownFov = shownFov;
+            feed.Resumes = resumes;
             _feeds.Add(feed);
             Debug.Log($"[Kerbcast][CMDCAM] saved network camera cam={flightId} requested over {vantages.Count} vantage(s) name='{name}'");
             return flightId;
@@ -292,11 +295,12 @@ namespace Kerbcast
         }
 
         /* An aim set before a created camera is built, applied when it is. */
-        public bool SetPendingAim(uint flightId, CommandAim aim, Orbit orbit)
+        public bool SetPendingAim(uint flightId, CommandAim aim, Orbit orbit, bool yields = false)
         {
             var feed = _feeds.FirstOrDefault(f => f.Created && f.FlightId == flightId && !f.Built);
             if (feed == null) return false;
             feed.SetAim(aim, orbit);
+            feed.Resumes = yields;
             return true;
         }
 
@@ -351,6 +355,8 @@ namespace Kerbcast
 
             private CommandAim _pendingAim;
             private Orbit _pendingOrbit;
+            /* The camera goes on with the aim last ordered under its id; an aim set before it is built ends that. */
+            public bool Resumes { get; set; }
             public CommandAim PendingAim => _pendingAim;
             public Orbit PendingOrbit => _pendingOrbit;
             /* The field the camera before a rebuild showed; the new one opens on it. */
@@ -398,6 +404,7 @@ namespace Kerbcast
             {
                 _pendingAim = aim;
                 _pendingOrbit = orbit;
+                Resumes = false;
                 PendingShownFov = double.NaN;
                 uint subject = aim?.SubjectPersistentId ?? 0;
                 _selection?.AimAt(subject);
@@ -563,12 +570,13 @@ namespace Kerbcast
                             S.CommandCameraTargetMarker,
                             S.CommandCameraTargetModel,
                             S.CommandCameraDebugUtStripe,
-                            _p.LensOptics(_site));
+                            _p.LensOptics(_site),
+                            Resumes);
                         cam.Rig = rig;
                         if (IsNetwork) rig.AttachNetwork(_network);
                         /* A network's aim was checked against every vantage when it was set; one site's verdict never drops it. */
                         if (_pendingAim != null && store.Governed && !IsNetwork && !PendingAimStands(_site.NodeName)) SetAim(null, null);
-                        if (_pendingAim != null) rig.SetAim(_pendingAim, _pendingOrbit);
+                        if (_pendingAim != null) rig.SetAim(_pendingAim, _pendingOrbit, Resumes);
                         /* Applied once: a rebuilt camera must not bring back an aim from before a lock. */
                         _pendingAim = null;
                         _pendingOrbit = null;

@@ -567,7 +567,9 @@ namespace Kerbcast
          * without asking what any site knows of it, so the watch holds under
          * a world model too; each vantage still sees the craft only by what
          * its own site knows. A craft no longer in the game leaves the camera
-         * on its default craft. `waitsForCraft` is set when the watch can only
+         * on its default craft. While the lock is held, an aim its holder gave
+         * in an earlier scene stands, and the watch is only for a camera never
+         * aimed. `waitsForCraft` is set when the watch can only
          * be checked once the scene's craft are loaded (SettleSavedWatch).
          */
         internal static uint StartSavedNetwork(SavedNetwork n, out string error, out bool waitsForCraft, LiveAim carried = null)
@@ -596,7 +598,7 @@ namespace Kerbcast
                 }
             }
             return provider.CreateSavedNetwork(n.FlightId, specs, n.Name, n.Tuning, aim, core.CameraFlightIds(), out error,
-                carried?.Orbit, carried?.Shown ?? double.NaN, ruled: n.Rule != null);
+                carried?.Orbit, carried?.Shown ?? double.NaN, ruled: n.Rule != null, resumes: core.CommandAuthority?.Registered == true);
         }
 
         /* False while the scene is still putting its craft in place (CommandCameraMath.SceneCraftLoaded). */
@@ -629,7 +631,7 @@ namespace Kerbcast
         internal static void SettleSavedWatch(SavedNetwork n)
         {
             if (!CommandCameraSite.VantageExists(n.WatchPersistentId)) WarnWatchGone(n);
-            else if (LiveAimOf(n.FlightId)?.Aim == null) ApplySavedWatch(n);
+            else if (LiveAimOf(n.FlightId)?.Aim == null) ApplySavedWatch(n, KerbcastCore.Instance?.CommandAuthority?.Registered == true);
         }
 
         /* A camera's aim and the field it shows now, built or waiting to be; null when there is no such camera. */
@@ -660,13 +662,13 @@ namespace Kerbcast
             return true;
         }
 
-        /* Points a saved network's camera at its watch, or at its default when the craft is gone. Ignores the lock, as StartSavedNetwork does. */
-        internal static void ApplySavedWatch(SavedNetwork n)
+        /* Points a saved network's camera at its watch, or at its default when the craft is gone. Ignores the lock, as StartSavedNetwork does. With `yields`, an aim already ordered stands. */
+        internal static void ApplySavedWatch(SavedNetwork n, bool yields = false)
         {
             CommandAim aim = n.WatchPersistentId != 0 && CommandCameraSite.VantageExists(n.WatchPersistentId)
                 ? CommandAim.Vessel(n.WatchPersistentId) : null;
-            if (Find(n.FlightId)?.Rig is CommandCameraRig gr) gr.SetAim(aim, null);
-            else KerbcastCore.Instance?.CommandProvider?.SetPendingAim(n.FlightId, aim, null);
+            if (Find(n.FlightId)?.Rig is CommandCameraRig gr) gr.SetAim(aim, null, yields);
+            else KerbcastCore.Instance?.CommandProvider?.SetPendingAim(n.FlightId, aim, null, yields);
         }
 
         /* NotLockHolder for anyone but a held lock's owner, else Unknown, after the holder's heartbeat. */

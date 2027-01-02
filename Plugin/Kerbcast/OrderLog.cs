@@ -27,6 +27,8 @@ namespace Kerbcast
             public readonly List<Entry> Entries = new List<Entry>();
             /* Given while the game's clock could not be read, stamped by the next Settle; null for none. */
             public T Waiting;
+            /* The one waiting counts only if no order stands once the clock can be read. */
+            public bool WaitingYields;
             /* When the oldest order left by the cap was given; no order is missing from then on. */
             public double CutUt = double.NegativeInfinity;
         }
@@ -43,17 +45,24 @@ namespace Kerbcast
             _isDefault = isDefault;
         }
 
-        /* Camera `id` takes `order` at game time `now`, NaN while that cannot be read. Returns the order that stands: the one already there when they say the same. */
-        public T Give(uint id, T order, double now)
+        /*
+         * Camera `id` takes `order` at game time `now`, NaN while that cannot
+         * be read. Returns the order that stands: the one already there when
+         * they say the same, or whatever it says when `yields` is set. Only a
+         * camera with no order takes one that yields.
+         */
+        public T Give(uint id, T order, double now, bool yields = false)
         {
             if (!_logs.TryGetValue(id, out var log)) _logs[id] = log = new Log();
             if (double.IsNaN(now))
             {
                 log.Waiting = order;
+                log.WaitingYields = yields;
                 return order;
             }
             Arrive(now);
             log.Waiting = null;
+            if (yields && log.Entries.Count > 0) return log.Entries[log.Entries.Count - 1].Order;
             return Note(log, order, now);
         }
 
@@ -135,7 +144,7 @@ namespace Kerbcast
             foreach (var log in _logs.Values)
             {
                 if (log.Waiting == null) continue;
-                Note(log, log.Waiting, now);
+                if (!log.WaitingYields || log.Entries.Count == 0) Note(log, log.Waiting, now);
                 log.Waiting = null;
             }
         }
